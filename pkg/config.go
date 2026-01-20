@@ -17,6 +17,28 @@ type Config struct {
 	Port            string
 	Env             string
 	DefaultTenantID string
+
+	// Database Connection Details (for creating new tenants)
+	DBHost     string
+	DBPort     string
+	DBUsername string
+	DBPassword string
+
+	// MinIO Configuration
+	MinioURL       string
+	MinioBucket    string
+	MinioAccessKey string
+	MinioSecretKey string
+
+	// SMTP Configuration
+	SMTPHost      string
+	SMTPPort      string
+	SMTPUsername  string
+	SMTPPassword  string
+	SMTPFromEmail string
+
+	// JWT Configuration
+	JWTSecret string
 }
 
 // Load reads configuration from environment variables
@@ -82,16 +104,38 @@ func Load() (*Config, error) {
 	// Default Tenant for Seeding
 	defaultTenantID := getEnv("DEFAULT_TENANT_ID")
 	if defaultTenantID == "" {
-		defaultTenantID = "zute-tenant" // Fallback if not set, but better to be explicit in .env
+		defaultTenantID = "zute_tenant" // Fallback if not set, but better to be explicit in .env
 	}
 
 	config := &Config{
-		MetaDBURL:       tenantDBURLs["meta"],
+		MetaDBURL:       tenantDBURLs[tenantDBNames[0]], // Use first tenant as meta DB
 		TenantDBNames:   tenantDBNames,
 		TenantDBURLs:    tenantDBURLs,
 		Port:            appPort,
 		Env:             env,
 		DefaultTenantID: defaultTenantID,
+
+		// Database Details
+		DBHost:     host,
+		DBPort:     port,
+		DBUsername: username,
+		DBPassword: password,
+
+		// MinIO
+		MinioURL:       getEnv("MINIO_URL"),
+		MinioBucket:    getEnv("MINIO_BUCKET"),
+		MinioAccessKey: getEnv("MINIO_ACCESS_KEY"), // or key
+		MinioSecretKey: getEnv("MINIO_SECRET_KEY"), // or secret
+
+		// SMTP
+		SMTPHost:      getEnv("SMTP_HOST"),
+		SMTPPort:      getEnv("SMTP_PORT"),
+		SMTPUsername:  getEnv("SMTP_USERNAME"),
+		SMTPPassword:  getEnv("SMTP_PASSWORD"),
+		SMTPFromEmail: getEnv("SMTP_FROM_EMAIL"),
+
+		// JWT
+		JWTSecret: getEnv("JWT_SECRET"),
 	}
 
 	return config, nil

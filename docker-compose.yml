@@ -1,14 +1,12 @@
-version: '3.8'
-
 services:
   postgres:
     image: postgres:15-alpine
     environment:
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: union-meta
+      POSTGRES_PASSWORD: Probase@06
+      POSTGRES_DB: union_meta
     ports:
-      - "5432:5432"
+      - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -17,21 +15,34 @@ services:
       timeout: 5s
       retries: 5
 
-  backend:
+  unionnexus-backend:
     build: .
     ports:
-      - "8032:8032"
+      - "8033:8033"
     environment:
       DB_HOST: postgres
       DB_PORT: 5432
       DB_USERNAME: postgres
-      DB_PASSWORD: postgres
-      APP_PORT: 8032
+      DB_PASSWORD: Probase@06
+      APP_PORT: 8033
       ENV: development
-      TENANT_DB_NAMES: meta,zute_tenant
+      TENANT_DB_NAMES: union_meta,zute_tenant
     depends_on:
       postgres:
         condition: service_healthy
 
+  minio:
+    image: minio/minio
+    ports:
+      - "9002:9000"
+      - "9003:9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data:/data
+
 volumes:
   postgres_data:
+  minio_data:

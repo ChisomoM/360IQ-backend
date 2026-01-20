@@ -8,14 +8,13 @@ import (
 	"syscall"
 	"time"
 
-	"backend/internal/db"
-	internalMiddleware "backend/internal/middleware"
+	"backend/db"
+	"backend/handlers"
 	config "backend/pkg"
-
-	// "backend/pkg/config"
+	"backend/routes"
+	"backend/services"
 
 	"github.com/labstack/echo/v4"
-	"github.com/labstack/echo/v4/middleware"
 	"go.uber.org/zap"
 )
 
@@ -43,6 +42,89 @@ func main() {
 	}
 	defer db.Close()
 
+	// Initialize MinIO
+	minioClient := db.GetMinClient(cfg)
+	if minioClient == nil {
+		sugar.Warn("MinIO client not initialized (check configuration)")
+	} else {
+		sugar.Info("MinIO client initialized")
+	}
+
+	// Initialize Services
+	uploadService := services.NewUploadService(minioClient, cfg)
+	emailService := services.NewEmailService(cfg)
+
+	// Inject dependencies into AuthService.
+	// Note: We need a way to pass the *current* tenant DB to AuthService for each request,
+	// or AuthService needs to handle Tenant DB resolving.
+	// CURRENT ARCHITECTURE LIMITATION:
+	// The services are initialized once at startup, but Tenant DBs are dynamic per request.
+	// SOLUTION:
+	// 1. Handlers should resolve TenantDB from Context and pass it to Service methods?
+	// 2. OR Valid for Monolith: AuthService takes DB in method calls?
+	// 3. OR Scoped instantiation in Handler?
+	//
+	// Given the existing pattern in `db.Seed` where DB is passed:
+	// Let's modify AuthService to accept DB in methods or create instances per request?
+	//
+	// DECISION: Make AuthService stateless regarding DB, pass DB to methods OR
+	// Make NewAuthService take a "DB Provider" function?
+	//
+	// Actually, `internal/middleware/tenant.go` sets the db in context.
+	// Let's refactor `AuthService` to NOT take `db` in struct, but accept `*gorm.DB` in methods?
+	// OR for now, since we are doing a "Phase 2" migration, let's keep it simple:
+	// Initialize AuthService with nil DB and rely on handlers to set it?
+	// No, that's messy.
+	//
+	// Alternative: `Handler` calls `db.GetTenantDB(c)` and passes it to `Service`?
+	// Yes, that is the cleanest way for multi-tenancy.
+	//
+	// Checking `AuthService` implementation... it currently takes `db *gorm.DB` in struct.
+	// I will update `AuthService` to be request-scoped OR change methods to accept DB.
+	//
+	// Let's instantiate `AuthService` inside the handler for now, or pass DB to methods.
+	// Since I already wrote `AuthService` with `db` struct field,
+	// authService methods should ideally resolve TenantDB from Context.
+
+	// Initialize Auth Components
+	pdfService := services.NewPDFService()
+	documentService := services.NewDocumentService()
+	approvalService := services.NewApprovalService()
+	userService := services.NewUserService(approvalService)
+	appService := services.NewApplicationService(emailService, approvalService)
+	partnershipService := services.NewPartnershipService(approvalService)
+	referralService := services.NewReferralService()
+	authService := services.NewAuthService(cfg, emailService, uploadService, approvalService, sugar)
+	authHandler := handlers.NewAuthHandler(authService, userService, sugar)
+	userHandler := handlers.NewUserHandler(userService, pdfService)
+	appHandler := handlers.NewApplicationHandler(appService, uploadService, sugar)
+	partnershipHandler := handlers.NewPartnershipHandler(partnershipService)
+	referralHandler := handlers.NewReferralHandler(referralService)
+	documentHandler := handlers.NewDocumentHandler(documentService)
+	approvalHandler := handlers.NewApprovalHandler(approvalService)
+
+	roleService := services.NewRoleService()
+	roleHandler := handlers.NewRoleHandler(roleService)
+
+	paymentService := services.NewPaymentService()
+	paymentHandler := handlers.NewPaymentHandler(paymentService)
+
+	analyticsService := services.NewAnalyticsService()
+	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
+
+	tenantService := services.NewTenantService(cfg, sugar)
+	tenantHandler := handlers.NewTenantHandler(tenantService)
+
+	auditHandler := handlers.NewAuditHandler()
+
+	blogService := services.NewBlogService()
+	blogHandler := handlers.NewBlogHandler(blogService)
+
+	// Prevent unused variable error until handlers are implemented
+	_ = uploadService
+	_ = emailService
+	_ = authHandler // Prevent unused variable error
+
 	// Run migrations
 	if err := db.RunMigrations(sugar); err != nil {
 		sugar.Fatalf("Failed to run migrations: %v", err)
@@ -60,33 +142,17 @@ func main() {
 	e.HideBanner = true
 	// e.Logger = echo.WrapLogger(logger) // Not available in v4, and we use Zap middleware anyway
 
-	// Middleware
-	e.Use(internalMiddleware.LoggerWithZap(logger))
-	allowedOrigins := []string{"*"} // Default for local dev
-	if cfg.Env == "production" {
-		// TODO: Replace with actual production domains
-		allowedOrigins = []string{"https://zute.unionnexus.zm"}
-	}
-
-	e.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins: allowedOrigins,
-		AllowMethods: []string{echo.GET, echo.POST, echo.PUT, echo.DELETE, echo.OPTIONS, echo.PATCH},
-	}))
-	e.Use(internalMiddleware.TenantMiddleware(sugar))
-
-	// Routes
-	e.GET("/api/v1/health", func(c echo.Context) error {
-		tenantID := c.Get("tenantID").(string)
-		return c.JSON(200, map[string]interface{}{
-			"status":    "ok",
-			"service":   "Union Nexus Backend",
-			"tenant":    tenantID,
-			"timestamp": time.Now().UTC(),
-		})
-	})
+	// Initialize Router
+	router := routes.NewRouter(e, cfg, sugar)
+	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, appHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler)
 
 	// Graceful shutdown
 	go func() {
+		// Log all registered routes for debugging
+		// for _, r := range e.Routes() {
+		// 	sugar.Infof("Route Registered: %s \n %s", r.Method, r.Path)
+		// }
+
 		if err := e.Start(":" + cfg.Port); err != nil {
 			sugar.Errorf("Server failed to start: %v", err)
 		}

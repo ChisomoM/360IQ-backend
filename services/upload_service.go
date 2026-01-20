@@ -1,0 +1,206 @@
+package services
+
+import (
+	config "backend/pkg"
+	"bytes"
+	"context"
+	"fmt"
+	"mime/multipart"
+	"net/url"
+	"path/filepath"
+
+	"strings"
+	"time"
+
+	"github.com/disintegration/imaging"
+	"github.com/google/uuid"
+	"github.com/minio/minio-go/v7"
+)
+
+const (
+	MaxFileSize = 5 << 20 // 5MB
+)
+
+var (
+	AllowedExtensions = []string{".jpg", ".jpeg", ".png", ".pdf"}
+)
+
+type UploadService struct {
+	minioClient *minio.Client
+	cfg         *config.Config
+}
+
+func NewUploadService(minioClient *minio.Client, cfg *config.Config) *UploadService {
+	return &UploadService{
+		minioClient: minioClient,
+		cfg:         cfg,
+	}
+}
+
+// UploadFile uploads a file to MinIO and returns the relative path/filename
+func (s *UploadService) UploadFile(file multipart.File, header *multipart.FileHeader, bucket, folder string) (string, error) {
+	if s.minioClient == nil {
+		return "", fmt.Errorf("MinIO client is not initialized")
+	}
+
+	// Validate file
+	if err := s.ValidateFile(header); err != nil {
+		return "", err
+	}
+
+	bucketName := bucket
+
+	// Ensure bucket exists
+	exists, err := s.minioClient.BucketExists(context.Background(), bucketName)
+	if err != nil {
+		return "", fmt.Errorf("failed to check bucket existence: %w", err)
+	}
+	if !exists {
+		err = s.minioClient.MakeBucket(context.Background(), bucketName, minio.MakeBucketOptions{})
+		if err != nil {
+			return "", fmt.Errorf("failed to create bucket: %w", err)
+		}
+	}
+
+	// Generate unique filename
+	ext := filepath.Ext(header.Filename)
+	filename := fmt.Sprintf("%s/%s%s", folder, uuid.New().String(), ext) // e.g., "applications/abc-123.jpg"
+
+	// Upload to MinIO
+	_, err = s.minioClient.PutObject(
+		context.Background(),
+		bucketName,
+		filename,
+		file,
+		header.Size,
+		minio.PutObjectOptions{
+			ContentType: header.Header.Get("Content-Type"),
+		},
+	)
+	if err != nil {
+		return "", fmt.Errorf("failed to upload file: %w", err)
+	}
+
+	// Generate thumbnail for images
+	if ext == ".jpg" || ext == ".jpeg" || ext == ".png" {
+		go s.CreateThumbnail(file, filename, header.Header.Get("Content-Type"))
+	}
+
+	return filename, nil
+}
+
+// GetFile retrieves a file from MinIO
+func (s *UploadService) GetFile(bucket, filename string) (*minio.Object, error) {
+	if s.minioClient == nil {
+		return nil, fmt.Errorf("MinIO client is not initialized")
+	}
+
+	return s.minioClient.GetObject(
+		context.Background(),
+		bucket,
+		filename,
+		minio.GetObjectOptions{},
+	)
+}
+
+// GetFileURL returns the full URL for a file (if MinIO is public or using presigned URLs)
+// For now, we return a path that our backend proxy can serve
+func (s *UploadService) GetFileURL(bucket, filename string) string {
+	if filename == "" {
+		return ""
+	}
+
+	if s.minioClient == nil {
+		fmt.Printf("⚠️ MinIO client is nil when trying to get URL for %s/%s\n", bucket, filename)
+		return ""
+	}
+
+	reqParams := make(url.Values)
+	presignedURL, err := s.minioClient.PresignedGetObject(
+		context.Background(),
+		bucket,
+		filename,
+		time.Hour*24, // URL valid for 24 hours
+		reqParams,
+	)
+	if err != nil {
+		fmt.Printf("⚠️ Failed to generate presigned URL for bucket=%s, file=%s: %v\n", bucket, filename, err)
+		return ""
+	}
+
+	fmt.Printf("✅ Generated presigned URL for %s/%s: %s\n", bucket, filename, presignedURL.String())
+	return presignedURL.String()
+}
+
+// ValidateFile checks file size and extension
+func (s *UploadService) ValidateFile(header *multipart.FileHeader) error {
+	// Check size
+	if header.Size > MaxFileSize {
+		return fmt.Errorf("file size exceeds limit of %d bytes", MaxFileSize)
+	}
+
+	// Check extension
+	ext := strings.ToLower(filepath.Ext(header.Filename))
+	allowed := false
+	for _, a := range AllowedExtensions {
+		if ext == a {
+			allowed = true
+			break
+		}
+	}
+
+	if !allowed {
+		return fmt.Errorf("file type %s is not allowed. Allowed types: %s", ext, strings.Join(AllowedExtensions, ", "))
+	}
+
+	return nil
+}
+
+// CreateThumbnail generates a 200x200 thumbnail and uploads it
+func (s *UploadService) CreateThumbnail(file multipart.File, originalFilename, contentType string) error {
+	// Seek to beginning because original upload consumed the reader
+	if _, err := file.Seek(0, 0); err != nil {
+		return err
+	}
+
+	// Decode image
+	img, err := imaging.Decode(file)
+	if err != nil {
+		return err
+	}
+
+	// Resize to 200x200
+	thumb := imaging.Thumbnail(img, 200, 200, imaging.Lanczos)
+
+	// Encode to buffer
+	var buf bytes.Buffer
+	ext := filepath.Ext(originalFilename)
+	var format imaging.Format
+	switch strings.ToLower(ext) {
+	case ".jpg", ".jpeg":
+		format = imaging.JPEG
+	case ".png":
+		format = imaging.PNG
+	default:
+		return fmt.Errorf("unsupported format for thumbnail")
+	}
+
+	if err := imaging.Encode(&buf, thumb, format); err != nil {
+		return err
+	}
+
+	// Upload thumbnail
+	thumbFilename := strings.Replace(originalFilename, ext, "_thumb"+ext, 1)
+	_, err = s.minioClient.PutObject(
+		context.Background(),
+		s.cfg.MinioBucket,
+		thumbFilename,
+		&buf,
+		int64(buf.Len()),
+		minio.PutObjectOptions{
+			ContentType: contentType,
+		},
+	)
+
+	return err
+}

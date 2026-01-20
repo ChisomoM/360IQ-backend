@@ -5,7 +5,7 @@ import (
 	"sync"
 
 	config "backend/pkg"
-	// config "backend/internal"
+	// config "backend"
 	// "Backend/pkg/config"
 
 	"go.uber.org/zap"
@@ -73,6 +73,19 @@ func GetTenantDB(tenantID string) *gorm.DB {
 	instance.mu.RLock()
 	defer instance.mu.RUnlock()
 	return instance.tenantDBs[tenantID]
+}
+
+// RegisterTenantDB dynamically adds a new tenant database connection
+func RegisterTenantDB(name string, dsn string, logger *zap.SugaredLogger) error {
+	db, err := connectDB(dsn, logger)
+	if err != nil {
+		return err
+	}
+
+	instance.mu.Lock()
+	defer instance.mu.Unlock()
+	instance.tenantDBs[name] = db
+	return nil
 }
 
 // Close closes all database connections
