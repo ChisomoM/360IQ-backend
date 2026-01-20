@@ -61,7 +61,7 @@ func migrateTable(db *gorm.DB, tableName string) error {
 	if err != nil {
 		return fmt.Errorf("failed to check column type: %v", err)
 	}
-	
+
 	if dataType == "" {
 		fmt.Printf("Table %s does not exist or has no id column. Skipping.\n", tableName)
 		return nil
