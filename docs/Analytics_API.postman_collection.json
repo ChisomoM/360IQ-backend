@@ -1,0 +1,339 @@
+{
+  "info": {
+    "_postman_id": "analytics-api-v1",
+    "name": "UNIDIS Analytics APIs",
+    "description": "Analytics endpoints for student enrollment, applications, and program metrics",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "item": [
+    {
+      "name": "Student Analytics",
+      "item": [
+        {
+          "name": "Status Distribution",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/students/status-distribution?department_id=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "students",
+                "status-distribution"
+              ],
+              "query": [
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get enrollment status distribution (active, suspended, graduated, withdrawn)"
+          },
+          "response": []
+        },
+        {
+          "name": "Enrollment Trends",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/students/enrollment-trends?start_date=2025-01-01&end_date=2025-12-31&granularity=month&department_id=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "students",
+                "enrollment-trends"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2025-12-31"
+                },
+                {
+                  "key": "granularity",
+                  "value": "month"
+                },
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get time-series enrollment data with period-over-period analysis"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Application Analytics",
+      "item": [
+        {
+          "name": "Volume Metrics",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/applications/volume-metrics?start_date=2025-01-01&end_date=2025-12-31&granularity=month&department_id=&programme=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "applications",
+                "volume-metrics"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2025-12-31"
+                },
+                {
+                  "key": "granularity",
+                  "value": "month"
+                },
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "programme",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get application submission patterns by time period and status"
+          },
+          "response": []
+        },
+        {
+          "name": "Approval Rates",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/applications/approval-rates?start_date=2025-01-01&end_date=2025-12-31&department_id=&programme=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "applications",
+                "approval-rates"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2025-12-31"
+                },
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "programme",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get approval/rejection rates overall, by program, and by reviewer"
+          },
+          "response": []
+        },
+        {
+          "name": "Application Funnel",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/applications/funnel?start_date=2025-01-01&end_date=2025-12-31&department_id=&programme=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "applications",
+                "funnel"
+              ],
+              "query": [
+                {
+                  "key": "start_date",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2025-12-31"
+                },
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                },
+                {
+                  "key": "programme",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get stage progression with drop-off analysis (pending → approved → enrolled)"
+          },
+          "response": []
+        }
+      ]
+    },
+    {
+      "name": "Program Analytics",
+      "item": [
+        {
+          "name": "Popularity Ranking",
+          "request": {
+            "method": "GET",
+            "header": [
+              {
+                "key": "X-Tenant-ID",
+                "value": "unilus_meta",
+                "type": "text"
+              },
+              {
+                "key": "Authorization",
+                "value": "Bearer YOUR_JWT_TOKEN_HERE",
+                "type": "text"
+              }
+            ],
+            "url": {
+              "raw": "{{base_url}}/api/v1/analytics/programs/popularity-ranking?limit=10&start_date=2025-01-01&end_date=2025-12-31&department_id=",
+              "host": [
+                "{{base_url}}"
+              ],
+              "path": [
+                "api",
+                "v1",
+                "analytics",
+                "programs",
+                "popularity-ranking"
+              ],
+              "query": [
+                {
+                  "key": "limit",
+                  "value": "10"
+                },
+                {
+                  "key": "start_date",
+                  "value": "2025-01-01"
+                },
+                {
+                  "key": "end_date",
+                  "value": "2025-12-31"
+                },
+                {
+                  "key": "department_id",
+                  "value": "",
+                  "disabled": true
+                }
+              ]
+            },
+            "description": "Get programs ranked by application volume with conversion rates"
+          },
+          "response": []
+        }
+      ]
+    }
+  ],
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8032",
+      "type": "string"
+    }
+  ]
+}

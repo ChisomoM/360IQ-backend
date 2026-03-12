@@ -104,7 +104,7 @@ func Load() (*Config, error) {
 	// Default Tenant for Seeding
 	defaultTenantID := getEnv("DEFAULT_TENANT_ID")
 	if defaultTenantID == "" {
-		defaultTenantID = "zute_tenant" // Fallback if not set, but better to be explicit in .env
+		defaultTenantID = "unilus_meta" // Fallback if not set, but better to be explicit in .env
 	}
 
 	config := &Config{

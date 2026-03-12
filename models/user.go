@@ -25,22 +25,39 @@ type Permission struct {
 	IsGlobalOnly bool   `json:"is_global_only" gorm:"default:false"`
 }
 
+// AccountType defines the type of user account
+type AccountType string
+
+const (
+	AccountTypeStaff   AccountType = "staff"
+	AccountTypeStudent AccountType = "student"
+	AccountTypeAdmin   AccountType = "admin"
+)
+
 // User represents a user in a tenant database
 type User struct {
 	BaseModel
-	Email        string `json:"email" gorm:"uniqueIndex;not null"`
-	PasswordHash string `json:"-" gorm:"not null"`
-	FirstName    string `json:"first_name"`
-	LastName     string `json:"last_name"`
+	Email        string      `json:"email" gorm:"uniqueIndex;not null"`
+	PasswordHash string      `json:"-" gorm:"not null"`
+	AccountType  AccountType `json:"account_type" gorm:"default:'staff';index"` // staff, student, admin
+	FirstName    string      `json:"first_name"`
+	LastName     string      `json:"last_name"`
 
 	// Role Relationship through Foreign Key
 	RoleID uuid.UUID `json:"role_id" gorm:"type:uuid;index"`
 	Role   Role      `json:"role" gorm:"foreignKey:RoleID"`
 
-	IsActive        bool   `json:"is_active" gorm:"default:true;index"`
-	IsVerified      bool   `json:"is_verified" gorm:"default:false"`
-	AssignedRegions string `json:"assigned_regions" gorm:"type:jsonb"` // JSON array
-	MyReferralCode  string `json:"my_referral_code" gorm:"uniqueIndex"`
+	// University-specific Fields (UNIDIS)
+	StaffNumber  string      `json:"staff_number" gorm:"index"`            // University staff ID
+	DepartmentID *uuid.UUID  `json:"department_id" gorm:"type:uuid;index"` // Foreign key to Department
+	Department   *Department `json:"department,omitempty" gorm:"foreignKey:DepartmentID;constraint:OnDelete:SET NULL"`
+	Position     string      `json:"position"` // e.g., "Registrar", "HR Officer", "Dean", "Lecturer"
+
+	IsActive        bool       `json:"is_active" gorm:"default:true;index"`
+	IsVerified      bool       `json:"is_verified" gorm:"default:false"`
+	AssignedRegions string     `json:"assigned_regions" gorm:"type:jsonb"` // JSON array
+	MyReferralCode  string     `json:"my_referral_code" gorm:"uniqueIndex"`
+	LastLoginAt     *time.Time `json:"last_login_at"`
 
 	// Expanded Fields from Join Form
 	NRC           string    `json:"nrc" gorm:"uniqueIndex"`

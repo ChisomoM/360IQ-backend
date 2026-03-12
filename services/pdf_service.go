@@ -22,8 +22,8 @@ func (s *PDFService) GenerateMembershipForm(user *models.User) ([]byte, error) {
 
 	// Header
 	pdf.SetFont("Arial", "B", 18)
-	pdf.SetTextColor(0, 0, 128) // Dark Blue
-	pdf.CellFormat(190, 15, "ZAMBIA UNION OF TEACHERS (ZUTE)", "0", 1, "C", false, 0, "")
+	pdf.SetTextColor(30, 60, 33) // UNILUS Green
+	pdf.CellFormat(190, 15, "UNIVERSITY OF LUSAKA (UNILUS)", "0", 1, "C", false, 0, "")
 
 	pdf.SetFont("Arial", "B", 14)
 	pdf.SetTextColor(0, 0, 0)

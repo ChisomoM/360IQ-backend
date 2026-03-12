@@ -46,9 +46,9 @@ type LoginResponse struct {
 func (s *AuthService) Login(db *gorm.DB, req LoginRequest) (*LoginResponse, error) {
 	var user models.User
 
-	// Find user by Email OR ContactNumber
+	// Find user by Email
 	s.logger.Infof("[AuthService] Attempting login for identifier: %s", req.Identifier)
-	err := db.Preload("Role.Permissions").Where("email = ? OR contact_number = ?", req.Identifier, req.Identifier).First(&user).Error
+	err := db.Preload("Role.Permissions").Where("email = ?", req.Identifier).First(&user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			s.logger.Warnf("[AuthService] User not found for identifier: %s", req.Identifier)

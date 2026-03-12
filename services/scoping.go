@@ -30,3 +30,20 @@ func ApplyRegionalFilter(query *gorm.DB, actor *models.User) *gorm.DB {
 
 	return query
 }
+
+// ApplyDepartmentFilter restricts a query to only records belonging to the user's department
+// if the user is not a global/meta admin.
+func ApplyDepartmentFilter(query *gorm.DB, actor *models.User) *gorm.DB {
+	// Global levels see everything within the tenant
+	if actor.Role.Level == "global" {
+		return query
+	}
+
+	// Restricted users only see their department's data
+	if actor.DepartmentID != nil {
+		return query.Where("department_id = ?", actor.DepartmentID)
+	}
+
+	// If they have no department assigned but aren't global, they shouldn't see anything
+	return query.Where("1 = 0")
+}

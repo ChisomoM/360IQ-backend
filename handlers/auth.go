@@ -60,7 +60,9 @@ func (h *AuthHandler) Me(c echo.Context) error {
 	// Get user ID from claims (set by JWTMiddleware)
 	userIDStr, ok := c.Get("user_id").(string)
 	if !ok {
-		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+		// Try to see if it's there but maybe not a string?
+		// Actually, let's just be strict for now as JS frontend sends it.
+		return c.JSON(http.StatusUnauthorized, response.Error("User identification failed"))
 	}
 	userID, err := uuid.Parse(userIDStr)
 	if err != nil {

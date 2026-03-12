@@ -100,7 +100,9 @@ func main() {
 	appHandler := handlers.NewApplicationHandler(appService, uploadService, sugar)
 	partnershipHandler := handlers.NewPartnershipHandler(partnershipService)
 	referralHandler := handlers.NewReferralHandler(referralService)
-	documentHandler := handlers.NewDocumentHandler(documentService)
+	documentHandler := handlers.NewDocumentHandler(documentService, uploadService)
+	deptService := services.NewDepartmentService()
+	deptHandler := handlers.NewDepartmentHandler(deptService)
 	approvalHandler := handlers.NewApprovalHandler(approvalService)
 
 	roleService := services.NewRoleService()
@@ -108,6 +110,12 @@ func main() {
 
 	paymentService := services.NewPaymentService()
 	paymentHandler := handlers.NewPaymentHandler(paymentService)
+
+	studentService := services.NewStudentService(emailService)
+	studentHandler := handlers.NewStudentHandler(studentService, sugar)
+
+	wfService := services.NewWorkflowService()
+	wfHandler := handlers.NewWorkflowHandler(wfService)
 
 	analyticsService := services.NewAnalyticsService()
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
@@ -144,7 +152,7 @@ func main() {
 
 	// Initialize Router
 	router := routes.NewRouter(e, cfg, sugar)
-	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, appHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler)
+	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, appHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, studentHandler)
 
 	// Graceful shutdown
 	go func() {

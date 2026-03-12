@@ -41,7 +41,7 @@ func extractTenantID(c echo.Context) string {
 		subdomain := parts[0]
 		// Exclude common non-tenant subdomains
 		if subdomain != "www" && subdomain != "api" && subdomain != "localhost" {
-			// In a real app with subdomains, "zute" might map to "zute_tenant"
+			// In a real app with subdomains, "zute" might map to "unilus_meta"
 			// For now, we assume subdomain == tenant name or handle mapping
 			return subdomain + "_tenant"
 		}
@@ -49,5 +49,5 @@ func extractTenantID(c echo.Context) string {
 
 	// 3. Fallback for Local Development ONLY
 	// In production, this should return empty or error
-	return "zute_tenant"
+	return "unilus_meta"
 }

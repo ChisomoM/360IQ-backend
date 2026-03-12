@@ -39,6 +39,9 @@ func (r *Router) Setup(
 	auditHandler *handlers.AuditHandler,
 	blogHandler *handlers.BlogHandler,
 	paymentHandler *handlers.PaymentHandler,
+	deptHandler *handlers.DepartmentHandler,
+	wfHandler *handlers.WorkflowHandler,
+	studentHandler *handlers.StudentHandler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -90,6 +93,14 @@ func (r *Router) Setup(
 	r.setupAuditRoutes(api, auditHandler)
 	r.setupBlogRoutes(api, publicV1, blogHandler)
 	r.setupPaymentRoutes(api, paymentHandler)
+	r.setupDocumentRoutes(api, documentHandler)
+	r.setupDepartmentRoutes(api, deptHandler)
+	r.setupWorkflowRoutes(api, wfHandler)
+	r.setupStudentRoutes(publicV1, api, studentHandler)
+}
+
+func (r *Router) setupStudentRoutes(public *echo.Group, protected *echo.Group, h *handlers.StudentHandler) {
+	SetupStudentRoutes(public, protected, h)
 }
 
 func (r *Router) setupPaymentRoutes(g *echo.Group, h *handlers.PaymentHandler) {

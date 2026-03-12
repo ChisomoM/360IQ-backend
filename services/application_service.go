@@ -52,8 +52,8 @@ func (s *ApplicationService) CreateApplication(db *gorm.DB, req models.JoinAppli
 
 	// 4. Send Welcome Email
 	go func() {
-		subject := "Welcome to ZUTE!"
-		body := fmt.Sprintf("Hello %s,\n\nYour application to join ZUTE has been received. You will be notified once verified.\n\nRegards,\nZUTE Team", req.FirstName)
+		subject := "Welcome to University of Lusaka!"
+		body := fmt.Sprintf("Hello %s,\n\nYour application to University of Lusaka has been received. You will be notified once verified.\n\nRegards,\nAdmissions Team", req.FirstName)
 		s.emailService.SendEmail(req.Email, subject, body)
 	}()
 
@@ -176,8 +176,8 @@ func (s *ApplicationService) ApproveApplication(db *gorm.DB, id uuid.UUID) (*mod
 
 	// 6. Send Approval Email
 	go func() {
-		subject := "ZUTE Application Approved!"
-		body := fmt.Sprintf("Hello %s,\n\nYour application to join ZUTE has been approved!\n\nYou can now log in using the following credentials:\n\nEmail: %s\nDefault Password: ChangeMe123!\n\nNote: Please change your password after your first login for security.\n\nRegards,\nZUTE Team", user.FirstName, user.Email)
+		subject := "Application Approved - University of Lusaka"
+		body := fmt.Sprintf("Hello %s,\n\nYour application to University of Lusaka has been approved!\n\nYou can now log in using the following credentials:\n\nEmail: %s\nDefault Password: ChangeMe123!\n\nNote: Please change your password after your first login for security.\n\nRegards,\nAdmissions Team", user.FirstName, user.Email)
 		s.emailService.SendEmail(user.Email, subject, body)
 	}()
 

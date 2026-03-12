@@ -1,0 +1,603 @@
+openapi: 3.0.0
+info:
+  title: UNIDIS Analytics API
+  description: Analytics endpoints for student enrollment, applications, and program metrics
+  version: 1.0.0
+  contact:
+    name: UNIDIS Backend Team
+
+servers:
+  - url: http://localhost:8032/api/v1
+    description: Local development server
+  - url: https://api.unidis.zm/api/v1
+    description: Production server
+
+tags:
+  - name: Student Analytics
+    description: Enrollment and student status metrics
+  - name: Application Analytics
+    description: Application processing and approval metrics
+  - name: Program Analytics
+    description: Program demand and performance metrics
+
+components:
+  schemas:
+    StatusCount:
+      type: object
+      properties:
+        status:
+          type: string
+          example: active
+        count:
+          type: integer
+          example: 150
+        percentage:
+          type: number
+          format: double
+          example: 75.0
+
+    StudentStatusDistribution:
+      type: object
+      properties:
+        status_counts:
+          type: array
+          items:
+            $ref: '#/components/schemas/StatusCount'
+        total:
+          type: integer
+          example: 200
+
+    EnrollmentDataPoint:
+      type: object
+      properties:
+        period:
+          type: string
+          example: "2025-01"
+        count:
+          type: integer
+          example: 45
+        change_pct:
+          type: number
+          format: double
+          example: 12.5
+        cumulative:
+          type: integer
+          example: 45
+        timestamp:
+          type: string
+          format: date-time
+
+    EnrollmentSummary:
+      type: object
+      properties:
+        total:
+          type: integer
+          example: 450
+        average_per_period:
+          type: number
+          format: double
+          example: 37.5
+        period_count:
+          type: integer
+          example: 12
+        growth_rate:
+          type: number
+          format: double
+          example: 15.3
+
+    EnrollmentTrendData:
+      type: object
+      properties:
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/EnrollmentDataPoint'
+        summary:
+          $ref: '#/components/schemas/EnrollmentSummary'
+
+    ApplicationDataPoint:
+      type: object
+      properties:
+        period:
+          type: string
+          example: "2025-01"
+        status_counts:
+          type: object
+          additionalProperties:
+            type: integer
+          example:
+            pending: 20
+            approved: 15
+            rejected: 5
+            under_review: 10
+        total:
+          type: integer
+          example: 50
+        timestamp:
+          type: string
+          format: date-time
+
+    ApplicationVolumeMetrics:
+      type: object
+      properties:
+        series:
+          type: array
+          items:
+            $ref: '#/components/schemas/ApplicationDataPoint'
+        status_summary:
+          type: object
+          additionalProperties:
+            type: integer
+          example:
+            pending: 120
+            approved: 90
+            rejected: 30
+            under_review: 60
+        total:
+          type: integer
+          example: 300
+
+    ApprovalRateData:
+      type: object
+      properties:
+        total_reviewed:
+          type: integer
+          example: 100
+        approved:
+          type: integer
+          example: 75
+        rejected:
+          type: integer
+          example: 25
+        approval_rate:
+          type: number
+          format: double
+          example: 75.0
+        rejection_rate:
+          type: number
+          format: double
+          example: 25.0
+
+    ProgramApprovalRate:
+      type: object
+      properties:
+        programme:
+          type: string
+          example: "BSc Computer Science"
+        total_applications:
+          type: integer
+          example: 50
+        approved:
+          type: integer
+          example: 40
+        rejected:
+          type: integer
+          example: 10
+        approval_rate:
+          type: number
+          format: double
+          example: 80.0
+
+    ReviewerApprovalRate:
+      type: object
+      properties:
+        reviewer_id:
+          type: string
+          format: uuid
+        reviewer_name:
+          type: string
+          example: "John Doe"
+        total_reviewed:
+          type: integer
+          example: 30
+        approved:
+          type: integer
+          example: 25
+        rejected:
+          type: integer
+          example: 5
+        approval_rate:
+          type: number
+          format: double
+          example: 83.3
+        avg_processing_days:
+          type: number
+          format: double
+          example: 5.2
+
+    ApprovalRateReport:
+      type: object
+      properties:
+        overall:
+          $ref: '#/components/schemas/ApprovalRateData'
+        by_program:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProgramApprovalRate'
+        by_reviewer:
+          type: array
+          items:
+            $ref: '#/components/schemas/ReviewerApprovalRate'
+        time_period:
+          type: string
+          example: "2025-01-01 to 2026-01-31"
+
+    ProgramMetrics:
+      type: object
+      properties:
+        programme:
+          type: string
+          example: "BSc Computer Science"
+        department_id:
+          type: string
+          format: uuid
+        department_name:
+          type: string
+          example: "Computer Science"
+        total_applications:
+          type: integer
+          example: 150
+        approved:
+          type: integer
+          example: 120
+        enrolled:
+          type: integer
+          example: 100
+        conversion_rate:
+          type: number
+          format: double
+          example: 66.67
+        rank:
+          type: integer
+          example: 1
+
+    ProgramPopularityData:
+      type: object
+      properties:
+        programs:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProgramMetrics'
+        total:
+          type: integer
+          example: 500
+
+    FunnelStage:
+      type: object
+      properties:
+        stage:
+          type: string
+          enum: [pending, under_review, approved, enrolled]
+          example: pending
+        count:
+          type: integer
+          example: 100
+        percentage:
+          type: number
+          format: double
+          example: 100.0
+        drop_off_count:
+          type: integer
+          example: 0
+        drop_off_pct:
+          type: number
+          format: double
+          example: 0.0
+        conversion_pct:
+          type: number
+          format: double
+          example: 100.0
+
+    ApplicationFunnelData:
+      type: object
+      properties:
+        stages:
+          type: array
+          items:
+            $ref: '#/components/schemas/FunnelStage'
+        total_started:
+          type: integer
+          example: 100
+        total_enrolled:
+          type: integer
+          example: 50
+        overall_conversion:
+          type: number
+          format: double
+          example: 50.0
+
+    ApiResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [success, error]
+        data:
+          type: object
+        message:
+          type: string
+
+    ErrorResponse:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [error]
+        message:
+          type: string
+        code:
+          type: string
+
+  parameters:
+    TenanId:
+      name: X-Tenant-ID
+      in: header
+      required: true
+      schema:
+        type: string
+      description: Tenant identifier
+      example: unilus_meta
+
+    Authorization:
+      name: Authorization
+      in: header
+      required: true
+      schema:
+        type: string
+      description: JWT Bearer token
+      example: Bearer eyJhbGc...
+
+    StartDate:
+      name: start_date
+      in: query
+      required: false
+      schema:
+        type: string
+        format: date
+      description: Start date for the report (YYYY-MM-DD)
+      example: "2025-01-01"
+
+    EndDate:
+      name: end_date
+      in: query
+      required: false
+      schema:
+        type: string
+        format: date
+      description: End date for the report (YYYY-MM-DD)
+      example: "2026-01-31"
+
+    Granularity:
+      name: granularity
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [day, week, month]
+        default: month
+      description: Time period granularity
+      example: month
+
+    DepartmentId:
+      name: department_id
+      in: query
+      required: false
+      schema:
+        type: string
+        format: uuid
+      description: Filter by department ID
+      example: "550e8400-e29b-41d4-a716-446655440000"
+
+    Programme:
+      name: programme
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Filter by programme name
+      example: "BSc Computer Science"
+
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        default: 20
+      description: Maximum number of results
+      example: 10
+
+paths:
+  /analytics/students/status-distribution:
+    get:
+      tags:
+        - Student Analytics
+      summary: Get enrollment status distribution
+      description: Returns breakdown of students by enrollment status (active, suspended, graduated, withdrawn)
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/DepartmentId'
+      responses:
+        '200':
+          description: Status distribution retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/StudentStatusDistribution'
+        '401':
+          description: Unauthorized - Invalid or missing token
+        '403':
+          description: Forbidden - Insufficient permissions
+
+  /analytics/students/enrollment-trends:
+    get:
+      tags:
+        - Student Analytics
+      summary: Get enrollment trends over time
+      description: Returns time-series enrollment data with period-over-period analysis
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/StartDate'
+        - $ref: '#/components/parameters/EndDate'
+        - $ref: '#/components/parameters/Granularity'
+        - $ref: '#/components/parameters/DepartmentId'
+      responses:
+        '200':
+          description: Enrollment trends retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/EnrollmentTrendData'
+        '400':
+          description: Bad request - Invalid date format or parameters
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+
+  /analytics/applications/volume-metrics:
+    get:
+      tags:
+        - Application Analytics
+      summary: Get application volume metrics
+      description: Returns application submission patterns by time period and status
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/StartDate'
+        - $ref: '#/components/parameters/EndDate'
+        - $ref: '#/components/parameters/Granularity'
+        - $ref: '#/components/parameters/DepartmentId'
+        - $ref: '#/components/parameters/Programme'
+      responses:
+        '200':
+          description: Application volume metrics retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/ApplicationVolumeMetrics'
+        '400':
+          description: Bad request
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+
+  /analytics/applications/approval-rates:
+    get:
+      tags:
+        - Application Analytics
+      summary: Get approval rate analysis
+      description: Returns approval/rejection rates overall, by program, and by reviewer
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/StartDate'
+        - $ref: '#/components/parameters/EndDate'
+        - $ref: '#/components/parameters/DepartmentId'
+        - $ref: '#/components/parameters/Programme'
+      responses:
+        '200':
+          description: Approval rates retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/ApprovalRateReport'
+        '400':
+          description: Bad request
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+
+  /analytics/applications/funnel:
+    get:
+      tags:
+        - Application Analytics
+      summary: Get application funnel stages
+      description: Returns stage progression with drop-off analysis (pending → approved → enrolled)
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/StartDate'
+        - $ref: '#/components/parameters/EndDate'
+        - $ref: '#/components/parameters/DepartmentId'
+        - $ref: '#/components/parameters/Programme'
+      responses:
+        '200':
+          description: Funnel data retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/ApplicationFunnelData'
+        '400':
+          description: Bad request
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden
+
+  /analytics/programs/popularity-ranking:
+    get:
+      tags:
+        - Program Analytics
+      summary: Get program popularity ranking
+      description: Returns programs ranked by application volume with conversion rates
+      parameters:
+        - $ref: '#/components/parameters/TenanId'
+        - $ref: '#/components/parameters/Authorization'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/StartDate'
+        - $ref: '#/components/parameters/EndDate'
+        - $ref: '#/components/parameters/DepartmentId'
+      responses:
+        '200':
+          description: Program popularity ranking retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: success
+                  data:
+                    $ref: '#/components/schemas/ProgramPopularityData'
+        '400':
+          description: Bad request
+        '401':
+          description: Unauthorized
+        '403':
+          description: Forbidden

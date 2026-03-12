@@ -4,7 +4,7 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: Probase@06
-      POSTGRES_DB: union_meta
+      POSTGRES_DB: uni_meta
     ports:
       - "5433:5432"
     volumes:
@@ -26,7 +26,7 @@ services:
       DB_PASSWORD: Probase@06
       APP_PORT: 8033
       ENV: development
-      TENANT_DB_NAMES: union_meta,zute_tenant
+      TENANT_DB_NAMES: uni_meta,unilus_meta
     depends_on:
       postgres:
         condition: service_healthy

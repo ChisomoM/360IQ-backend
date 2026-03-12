@@ -19,8 +19,8 @@ The backend is built using **Go 1.21+** with a focus on performance, multi-tenan
 
 The system uses a **Mixed Multi-tenancy** approach:
 
-- **Meta Database (`union_meta`):** Stores global tenant information, visual branding configurations, and super-admin accounts.
-- **Tenant Databases (e.g., `zute_tenant`):** Each union has its own isolated physical database.
+- **Meta Database (`uni_meta`):** Stores global tenant information, visual branding configurations, and super-admin accounts.
+- **Tenant Databases (e.g., `unilus_meta`):** Each union has its own isolated physical database.
 - **Dynamic Onboarding:** Authorized global admins can provision new unions via API. The system creates the DB, runs migrations, seeds roles, and registers the connection in real-time.
 
 ---
@@ -117,7 +117,7 @@ sequenceDiagram
     SuperAdmin->>TenantHandler: POST /tenants/onboard
     TenantHandler->>TenantService: Onboard(Name, DBName)
     TenantService->>Postgres: CREATE DATABASE db_name
-    TenantService->>MetaDB: Register Tenant in union_meta
+    TenantService->>MetaDB: Register Tenant in uni_meta
     TenantService->>DBManager: Hot-register Connection
     TenantService->>TenantDB: Run Migrations & Seed Roles
     TenantService-->>SuperAdmin: 201 Created (Union Live)

@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
+	"fmt"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -12,16 +14,191 @@ import (
 
 type DocumentHandler struct {
 	documentService *services.DocumentService
+	uploadService   *services.UploadService
 }
 
-func NewDocumentHandler(documentService *services.DocumentService) *DocumentHandler {
+func NewDocumentHandler(documentService *services.DocumentService, uploadService *services.UploadService) *DocumentHandler {
 	return &DocumentHandler{
 		documentService: documentService,
+		uploadService:   uploadService,
 	}
 }
 
-// ReviewDocument handles approving/rejecting a specific document
-// POST /api/v1/users/:id/documents/review
+// CreateDocument handles uploading and creating a new document
+// POST /api/v1/documents
+func (h *DocumentHandler) CreateDocument(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	actorIDStr, _ := c.Get("user_id").(string)
+	actorID, _ := uuid.Parse(actorIDStr)
+	tenantID := c.Get("tenantID").(string)
+
+	// Parse file
+	file, header, err := c.Request().FormFile("file")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("File is required"))
+	}
+	defer file.Close()
+
+	// Upload to MinIO
+	// Logic: Use tenantID and department as bucket/folder
+	deptIDStr := c.FormValue("department_id")
+	folder := "documents"
+	if deptIDStr != "" {
+		folder = fmt.Sprintf("departments/%s", deptIDStr)
+	}
+
+	filePath, err := h.uploadService.UploadFile(file, header, tenantID, folder)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error(fmt.Sprintf("Failed to upload file: %v", err)))
+	}
+
+	fileURL := h.uploadService.GetFileURL(tenantID, filePath)
+
+	// Map form values to Document model
+	doc := models.Document{
+		TenantID:        tenantID,
+		Title:           c.FormValue("title"),
+		Description:     c.FormValue("description"),
+		DocumentType:    c.FormValue("document_type"),
+		Category:        c.FormValue("category"),
+		FilePath:        filePath,
+		FileURL:         fileURL,
+		FileName:        header.Filename,
+		FileSize:        header.Size,
+		FileType:        header.Header.Get("Content-Type"),
+		OwnerID:         actorID,
+		CreatedByID:     actorID,
+		VisibilityLevel: c.FormValue("visibility_level"),
+	}
+
+	if deptIDStr != "" {
+		id, err := uuid.Parse(deptIDStr)
+		if err == nil {
+			doc.DepartmentID = &id
+		}
+	}
+
+	// Create record
+	if err := h.documentService.CreateDocument(tenantDB, &doc); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to save document metadata"))
+	}
+
+	return c.JSON(http.StatusCreated, response.Success(doc))
+}
+
+// ListDocuments returns a list of documents with filtering and scoping
+// GET /api/v1/documents
+func (h *DocumentHandler) ListDocuments(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	tenantID := c.Get("tenantID").(string)
+
+	// Get actor for scoping
+	var actor models.User
+	userIDStr, _ := c.Get("user_id").(string)
+	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
+	// Extract filters
+	filters := make(map[string]interface{})
+	filters["department_id"] = c.QueryParam("department_id")
+	filters["document_type"] = c.QueryParam("document_type")
+	filters["status"] = c.QueryParam("status")
+	filters["category"] = c.QueryParam("category")
+	filters["search"] = c.QueryParam("search")
+
+	docs, err := h.documentService.ListDocuments(tenantDB, tenantID, filters, &actor)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to list documents"))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(docs))
+}
+
+// GetDocument returns details of a single document
+// GET /api/v1/documents/:id
+func (h *DocumentHandler) GetDocument(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	doc, err := h.documentService.GetDocument(tenantDB, id, []string{"Department", "Owner", "CreatedBy", "Versions"})
+	if err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(doc))
+}
+
+// CreateVersion uploads a new version for an existing document
+// POST /api/v1/documents/:id/versions
+func (h *DocumentHandler) CreateVersion(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	docID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	actorIDStr, _ := c.Get("user_id").(string)
+	actorID, _ := uuid.Parse(actorIDStr)
+	tenantID := c.Get("tenantID").(string)
+
+	// Parse file
+	file, header, err := c.Request().FormFile("file")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("File is required"))
+	}
+	defer file.Close()
+
+	// Upload to MinIO
+	// Keep it in the same folder logic if possible or just documents/versions
+	filePath, err := h.uploadService.UploadFile(file, header, tenantID, "documents/versions")
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to upload file"))
+	}
+
+	fileURL := h.uploadService.GetFileURL(tenantID, filePath)
+
+	version := models.DocumentVersion{
+		FilePath:     filePath,
+		FileURL:      fileURL,
+		FileName:     header.Filename,
+		FileSize:     header.Size,
+		FileHash:     "", // Todo: implement hashing
+		ChangeNotes:  c.FormValue("change_notes"),
+		UploadedByID: actorID,
+	}
+
+	if err := h.documentService.CreateVersion(tenantDB, docID, &version); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create version"))
+	}
+
+	return c.JSON(http.StatusCreated, response.Success(version))
+}
+
+// =============================================
+// LEGACY HANDLERS (Union ZUTE)
+// =============================================
+
+// ReviewDocument handles approving/rejecting a specific document (LEGACY union review)
 func (h *DocumentHandler) ReviewDocument(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
@@ -55,8 +232,7 @@ func (h *DocumentHandler) ReviewDocument(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Document review updated", nil))
 }
 
-// GetUserReviews returns document reviews for a specific user
-// GET /api/v1/users/:id/documents/reviews
+// GetUserReviews returns document reviews for a specific user (LEGACY union reviews)
 func (h *DocumentHandler) GetUserReviews(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
