@@ -6,6 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
+// To be deleted
 // Student represents an enrolled student in the university
 type Student struct {
 	BaseModel
