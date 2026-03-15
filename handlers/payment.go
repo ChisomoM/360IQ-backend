@@ -84,9 +84,8 @@ func (h *PaymentHandler) RejectPayment(c echo.Context) error {
 func (h *PaymentHandler) ListPayments(c echo.Context) error {
 	tenantDB := c.Get("db").(*gorm.DB)
 	status := c.QueryParam("status")
-	studentID := c.QueryParam("student_id")
 
-	payments, err := h.paymentService.ListPayments(tenantDB, status, studentID)
+	payments, err := h.paymentService.ListPayments(tenantDB, status)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 	}

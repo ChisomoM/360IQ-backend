@@ -18,11 +18,11 @@ import (
 )
 
 const (
-	MaxFileSize = 5 << 20 // 5MB
+	MaxFileSize = 50 << 20 // 50MB
 )
 
 var (
-	AllowedExtensions = []string{".jpg", ".jpeg", ".png", ".pdf"}
+	AllowedExtensions = []string{".jpg", ".jpeg", ".png", ".pdf", ".docx", ".doc", ".xlsx", ".xls", ".csv", ".pptx", ".txt"}
 )
 
 type UploadService struct {
@@ -48,7 +48,7 @@ func (s *UploadService) UploadFile(file multipart.File, header *multipart.FileHe
 		return "", err
 	}
 
-	bucketName := bucket
+	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name: replace underscores with hyphens
 
 	// Ensure bucket exists
 	exists, err := s.minioClient.BucketExists(context.Background(), bucketName)
@@ -95,9 +95,11 @@ func (s *UploadService) GetFile(bucket, filename string) (*minio.Object, error) 
 		return nil, fmt.Errorf("MinIO client is not initialized")
 	}
 
+	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name
+
 	return s.minioClient.GetObject(
 		context.Background(),
-		bucket,
+		bucketName,
 		filename,
 		minio.GetObjectOptions{},
 	)
@@ -115,20 +117,22 @@ func (s *UploadService) GetFileURL(bucket, filename string) string {
 		return ""
 	}
 
+	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name
+
 	reqParams := make(url.Values)
 	presignedURL, err := s.minioClient.PresignedGetObject(
 		context.Background(),
-		bucket,
+		bucketName,
 		filename,
 		time.Hour*24, // URL valid for 24 hours
 		reqParams,
 	)
 	if err != nil {
-		fmt.Printf("⚠️ Failed to generate presigned URL for bucket=%s, file=%s: %v\n", bucket, filename, err)
+		fmt.Printf("⚠️ Failed to generate presigned URL for bucket=%s, file=%s: %v\n", bucketName, filename, err)
 		return ""
 	}
 
-	fmt.Printf("✅ Generated presigned URL for %s/%s: %s\n", bucket, filename, presignedURL.String())
+	fmt.Printf("✅ Generated presigned URL for %s/%s: %s\n", bucketName, filename, presignedURL.String())
 	return presignedURL.String()
 }
 

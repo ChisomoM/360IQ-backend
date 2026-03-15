@@ -1,6 +1,6 @@
-# UnionNexus Backend - System Documentation
+# DIMS Backend - System Documentation
 
-This document provides a technical overview of the UnionNexus backend architecture, implemented systems, and future roadmap.
+This document provides a technical overview of the DIMS backend architecture, implemented systems, and future roadmap. The primary tenant/brand is Avec.
 
 ## 🏛️ Core Architecture
 

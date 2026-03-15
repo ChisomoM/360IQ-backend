@@ -140,7 +140,6 @@ func (s *ApplicationService) ApproveApplication(db *gorm.DB, id uuid.UUID) (*mod
 		TSManNo:          app.TSManNo,
 		EmploymentNo:     app.EmploymentNo,
 		SalaryScale:      app.SalaryScale,
-		PreviousUnion:    app.PreviousUnion,
 		PayPoint:         app.PayPoint,
 		PayPointDistrict: app.PayPointDistrict,
 

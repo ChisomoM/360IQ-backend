@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"backend/db"
+	"backend/external/clients"
 	"backend/handlers"
 	config "backend/pkg"
 	"backend/routes"
@@ -91,13 +92,12 @@ func main() {
 	documentService := services.NewDocumentService()
 	approvalService := services.NewApprovalService()
 	userService := services.NewUserService(approvalService)
-	appService := services.NewApplicationService(emailService, approvalService)
+	// appService := services.NewApplicationService(emailService, approvalService)
 	partnershipService := services.NewPartnershipService(approvalService)
 	referralService := services.NewReferralService()
 	authService := services.NewAuthService(cfg, emailService, uploadService, approvalService, sugar)
 	authHandler := handlers.NewAuthHandler(authService, userService, sugar)
 	userHandler := handlers.NewUserHandler(userService, pdfService)
-	appHandler := handlers.NewApplicationHandler(appService, uploadService, sugar)
 	partnershipHandler := handlers.NewPartnershipHandler(partnershipService)
 	referralHandler := handlers.NewReferralHandler(referralService)
 	documentHandler := handlers.NewDocumentHandler(documentService, uploadService)
@@ -110,9 +110,6 @@ func main() {
 
 	paymentService := services.NewPaymentService()
 	paymentHandler := handlers.NewPaymentHandler(paymentService)
-
-	studentService := services.NewStudentService(emailService)
-	studentHandler := handlers.NewStudentHandler(studentService, sugar)
 
 	wfService := services.NewWorkflowService()
 	wfHandler := handlers.NewWorkflowHandler(wfService)
@@ -128,6 +125,35 @@ func main() {
 	blogService := services.NewBlogService()
 	blogHandler := handlers.NewBlogHandler(blogService)
 
+	// AI Stack — provider selected by AI_PROVIDER env var ("gemini" or "openai").
+	// Defaults to gemini if GEMINI_API_KEY is set, openai if OPENAI_API_KEY is set.
+	var aiService *services.AIService
+	switch {
+	case cfg.AIProvider == "gemini" || (cfg.AIProvider == "" && cfg.GeminiApiKey != ""):
+		aiModel := cfg.AIModel
+		if aiModel == "" {
+			aiModel = "gemini-2.0-flash"
+		}
+		geminiClient := clients.NewGeminiClient(cfg.GeminiApiKey, aiModel)
+		aiService = services.NewAIService(geminiClient)
+		sugar.Infof("AI service initialised (provider=gemini model=%s)", aiModel)
+	case cfg.AIProvider == "openai" || (cfg.AIProvider == "" && cfg.OpenAIApiKey != ""):
+		aiModel := cfg.AIModel
+		if aiModel == "" {
+			aiModel = "gpt-4o-mini"
+		}
+		openaiClient := clients.NewOpenAIClient(cfg.OpenAIApiKey, aiModel, sugar)
+		aiService = services.NewAIService(openaiClient)
+		sugar.Infof("AI service initialised (provider=openai model=%s)", aiModel)
+	default:
+		sugar.Warn("No AI provider configured — set GEMINI_API_KEY or OPENAI_API_KEY in .env. AI endpoints will return 503.")
+	}
+	extractionService := services.NewExtractionService(minioClient, cfg)
+	aiHandler := handlers.NewAIHandler(documentService, extractionService, aiService)
+
+	signatureService := services.NewSignatureService(emailService)
+	signatureHandler := handlers.NewSignatureHandler(signatureService)
+
 	// Prevent unused variable error until handlers are implemented
 	_ = uploadService
 	_ = emailService
@@ -138,8 +164,8 @@ func main() {
 		sugar.Fatalf("Failed to run migrations: %v", err)
 	}
 
-	// Run seeding (Only in development)
-	if cfg.Env == "development" {
+	// Run seeding (In development and staging)
+	if cfg.Env == "development" || cfg.Env == "staging" {
 		if err := db.Seed(cfg, sugar); err != nil {
 			sugar.Warnf("Failed to run seeding: %v", err)
 		}
@@ -152,7 +178,7 @@ func main() {
 
 	// Initialize Router
 	router := routes.NewRouter(e, cfg, sugar)
-	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, appHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, studentHandler)
+	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler)
 
 	// Graceful shutdown
 	go func() {

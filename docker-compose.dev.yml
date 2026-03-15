@@ -1,0 +1,119 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres-dev:
+    image: postgres:15-alpine
+    container_name: dims-postgres-dev
+    environment:
+      POSTGRES_USER: dims_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-Avec@dimsdevdbpassword@01}
+      POSTGRES_INITDB_ARGS: "-c max_connections=100"
+    ports:
+      - "5473:5432"  # Cryptic port
+    volumes:
+      - postgres_data_dev:/var/lib/postgresql/data
+      - ./docker/init-meta.sql:/docker-entrypoint-initdb.d/01-init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dims_user"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - dims-dev-network
+    restart: unless-stopped
+
+
+    
+
+  # Backend API
+  backend-dev:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: dims-backend-dev
+    ports:
+      - "8091:8032"  # Cryptic port
+    environment:
+      DB_HOST: postgres-dev
+      DB_PORT: 5432
+      DB_USERNAME: dims_user
+      DB_PASSWORD: ${DB_PASSWORD:-Avec@dimsdevdbpassword@01}
+      APP_PORT: 8032
+      ENV: development
+      # Only meta DB - tenants created dynamically via API
+      TENANT_DB_NAMES: dims_meta
+      DEFAULT_TENANT_ID: dims_meta
+      
+      # MinIO
+      MINIO_URL: http://minio-dev:9000
+      MINIO_BUCKET: dims-documents
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dimsadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-dimsadmin123}
+      
+      # JWT Secret
+      JWT_SECRET: ${JWT_SECRET:-smFygKP9mVFeBgODcweplNeh70shc0JvmfUPezKsdSj}
+      
+      # SMTP
+      SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USERNAME: ${SMTP_USERNAME:-info@avectechnologies.com}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-qqak xbxq rnug omlg}
+      SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@avectechnologies.com}
+    depends_on:
+      postgres-dev:
+        condition: service_healthy
+    networks:
+      - dims-dev-network
+    restart: unless-stopped
+
+  # MinIO S3-compatible storage
+  minio-dev:
+    image: minio/minio:latest
+    container_name: dims-minio-dev
+    ports:
+      - "9071:9000"   # API port (cryptic)
+      - "9161:9001"   # Console port (cryptic)
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dimsadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-dimsadmin123}
+    command: server /data --console-address ":9001"
+    volumes:
+      - minio_data_dev:/data
+    networks:
+      - dims-dev-network
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  # Frontend React App
+  frontend-dev:
+    build:
+      context: ../Frontend
+      dockerfile: Dockerfile
+    container_name: dims-frontend-dev
+    ports:
+      - "3073:3000"  # Cryptic port
+    environment:
+      VITE_BACKEND_URL: http://localhost:8091/api/v1
+      NODE_ENV: development
+    depends_on:
+      - backend-dev
+    networks:
+      - dims-dev-network
+    restart: unless-stopped
+    volumes:
+      - ../Frontend/src:/app/src  # Hot reload in development
+
+volumes:
+  postgres_data_dev:
+    driver: local
+  minio_data_dev:
+    driver: local
+
+networks:
+  dims-dev-network:
+    driver: bridge

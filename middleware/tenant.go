@@ -35,13 +35,13 @@ func extractTenantID(c echo.Context) string {
 		return tenantID
 	}
 
-	// 2. Try subdomain (e.g., zute.unionnexus.zm -> zute)
+	// 2. Try subdomain (e.g., avec.dims.local -> avec)
 	host := c.Request().Host
 	if parts := strings.Split(host, "."); len(parts) > 1 {
 		subdomain := parts[0]
 		// Exclude common non-tenant subdomains
 		if subdomain != "www" && subdomain != "api" && subdomain != "localhost" {
-			// In a real app with subdomains, "zute" might map to "unilus_meta"
+			// In a real app with subdomains, "avec" might map to the tenant DB name
 			// For now, we assume subdomain == tenant name or handle mapping
 			return subdomain + "_tenant"
 		}

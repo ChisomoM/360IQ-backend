@@ -39,16 +39,16 @@ type UserMigration struct {
 	DepartmentID *uuid.UUID `gorm:"type:uuid;index"`
 	Position     string
 
-	IsActive        bool       `gorm:"default:true;index"`
-	IsVerified      bool       `gorm:"default:false"`
-	AssignedRegions string     `gorm:"type:jsonb"`
-	MyReferralCode  string     `gorm:"uniqueIndex"`
+	IsActive        bool   `gorm:"default:true;index"`
+	IsVerified      bool   `gorm:"default:false"`
+	AssignedRegions string `gorm:"type:jsonb"`
+	MyReferralCode  string `gorm:"uniqueIndex"`
 	LastLoginAt     *time.Time
 
-	NRC           string    `gorm:"uniqueIndex"`
-	ContactNumber string    `gorm:"index"`
+	NRC           string `gorm:"uniqueIndex"`
+	ContactNumber string `gorm:"index"`
 	School        string
-	District      string    `gorm:"index"`
+	District      string `gorm:"index"`
 	Province      string
 	POBox         string
 	Gender        string    `gorm:"index"`
@@ -137,9 +137,8 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 			&models.ApprovalRequest{},
 			&models.DocumentReview{},
 			&models.DocumentCategory{},
-			&models.Application{},
-			&models.Student{},
 			&models.Payment{},
+			&models.SignatureRequest{},
 		); err != nil {
 			return fmt.Errorf("failed to create remaining tables for %s: %w", dbType, err)
 		}

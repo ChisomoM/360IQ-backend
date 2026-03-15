@@ -6,7 +6,7 @@ import (
 	"math/big"
 )
 
-// GenerateReferralCode generates a random 6-character alphanumeric string prefixed with ZUTE-
+// GenerateReferralCode generates a random 6-character alphanumeric string prefixed with AVEC-
 func GenerateReferralCode() string {
 	const charset = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 	b := make([]byte, 6)
@@ -14,7 +14,7 @@ func GenerateReferralCode() string {
 		idx, _ := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
 		b[i] = charset[idx.Int64()]
 	}
-	return fmt.Sprintf("ZUTE-%s", string(b))
+	return fmt.Sprintf("AVEC-%s", string(b))
 }
 
 // GenerateRandomPassword generates a random 10-character alphanumeric password

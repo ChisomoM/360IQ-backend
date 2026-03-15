@@ -10,10 +10,13 @@ import (
 func (r *Router) setupDocumentRoutes(api *echo.Group, h *handlers.DocumentHandler) {
 	documents := api.Group("/documents")
 	{
-		// New UNIDIS DMS Endpoints
+		// New UNIDIMS DMS Endpoints
 		documents.POST("", h.CreateDocument, middleware.RequirePermission("upload_documents"))
 		documents.GET("", h.ListDocuments, middleware.RequirePermission("view_documents"))
 		documents.GET("/:id", h.GetDocument, middleware.RequirePermission("view_documents"))
+		documents.PATCH("/:id", h.UpdateDocument, middleware.RequirePermission("manage_documents"))
+		documents.DELETE("/:id", h.DeleteDocument, middleware.RequirePermission("manage_documents"))
+		documents.GET("/:id/versions", h.GetVersions, middleware.RequirePermission("view_documents"))
 		documents.POST("/:id/versions", h.CreateVersion, middleware.RequirePermission("manage_documents"))
 
 		// Note: Legacy endpoints (ReviewDocument, GetUserReviews)

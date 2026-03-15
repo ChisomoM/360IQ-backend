@@ -1,10 +1,13 @@
 package response
 
-// Response represents the standard API response structure
+// Response represents the standard API response structure.
+// Every response always contains all three fields:
+//
+//	{ "status": 0|1, "message": "...", "data": ... }
 type Response struct {
-	Status  int         `json:"status"` // 0 = success, 1 = error
+	Status  int         `json:"status"`  // 0 = success, 1 = error
 	Message string      `json:"message"`
-	Data    interface{} `json:"data,omitempty"`
+	Data    interface{} `json:"data"`
 }
 
 // Success returns a success response with data
@@ -25,11 +28,21 @@ func SuccessWithMessage(message string, data interface{}) Response {
 	}
 }
 
-// Error returns an error response
+// Error returns an error response with a null data field.
 func Error(message string) Response {
 	return Response{
 		Status:  1,
 		Message: message,
+		Data:    nil,
+	}
+}
+
+// ErrorWithData returns an error response with additional context (e.g. validation errors).
+func ErrorWithData(message string, data interface{}) Response {
+	return Response{
+		Status:  1,
+		Message: message,
+		Data:    data,
 	}
 }
 

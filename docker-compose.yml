@@ -15,7 +15,7 @@ services:
       timeout: 5s
       retries: 5
 
-  unionnexus-backend:
+  dims-backend:
     build: .
     ports:
       - "8033:8033"

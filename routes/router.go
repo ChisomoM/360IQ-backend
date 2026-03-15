@@ -28,20 +28,24 @@ func NewRouter(e *echo.Echo, cfg *config.Config, logger *zap.SugaredLogger) *Rou
 func (r *Router) Setup(
 	authHandler *handlers.AuthHandler,
 	userHandler *handlers.UserHandler,
+	// DEPRECATED (UnionNexus): partnershipHandler is no longer routed.
 	partnershipHandler *handlers.PartnershipHandler,
+	// DEPRECATED (UnionNexus): referralHandler is no longer routed.
 	referralHandler *handlers.ReferralHandler,
 	documentHandler *handlers.DocumentHandler,
 	approvalHandler *handlers.ApprovalHandler,
-	appHandler *handlers.ApplicationHandler,
 	roleHandler *handlers.RoleHandler,
 	analyticsHandler *handlers.AnalyticsHandler,
 	tenantHandler *handlers.TenantHandler,
 	auditHandler *handlers.AuditHandler,
+	// DEPRECATED (UnionNexus): blogHandler is no longer routed.
 	blogHandler *handlers.BlogHandler,
+	// DEPRECATED (UnionNexus): paymentHandler is no longer routed (read-only data only).
 	paymentHandler *handlers.PaymentHandler,
 	deptHandler *handlers.DepartmentHandler,
 	wfHandler *handlers.WorkflowHandler,
-	studentHandler *handlers.StudentHandler,
+	aiHandler *handlers.AIHandler,
+	signatureHandler *handlers.SignatureHandler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -54,7 +58,7 @@ func (r *Router) Setup(
 	r.Echo.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins:     allowedOrigins,
 		AllowMethods:     []string{echo.GET, echo.POST, echo.PUT, echo.DELETE, echo.OPTIONS, echo.PATCH},
-		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization},
+		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "X-Tenant-ID"},
 		AllowCredentials: true,
 	}))
 	r.Echo.Use(internalMiddleware.TenantMiddleware(r.Logger))
@@ -64,7 +68,7 @@ func (r *Router) Setup(
 		tenantID := c.Get("tenantID").(string)
 		return c.JSON(200, map[string]interface{}{
 			"status":    "ok",
-			"service":   "Union Nexus Backend",
+			"service":   "DIMS Backend",
 			"tenant":    tenantID,
 			"timestamp": time.Now().UTC(),
 		})
@@ -80,27 +84,22 @@ func (r *Router) Setup(
 	api.Use(internalMiddleware.AuditMiddleware(r.Logger))
 
 	r.setupUserRoutes(api, userHandler, authHandler, documentHandler)
-	r.setupPartnershipRoutes(api, partnershipHandler)
-	r.setupReferralRoutes(api, referralHandler)
+	// DEPRECATED (UnionNexus): r.setupPartnershipRoutes(api, partnershipHandler)
+	// DEPRECATED (UnionNexus): r.setupReferralRoutes(api, referralHandler)
 	r.setupApprovalRoutes(api, approvalHandler)
 	// Applications
-	publicV1 := r.Echo.Group("/api/v1")
-	appsGroup := api.Group("/applications")
-	r.setupApplicationRoutes(publicV1, appsGroup, appHandler)
+	// DEPRECATED (UnionNexus blog): publicV1 := r.Echo.Group("/api/v1")
 	r.setupRoleRoutes(api, roleHandler)
 	r.setupAnalyticsRoutes(api, analyticsHandler)
 	r.setupTenantRoutes(api, tenantHandler)
 	r.setupAuditRoutes(api, auditHandler)
-	r.setupBlogRoutes(api, publicV1, blogHandler)
-	r.setupPaymentRoutes(api, paymentHandler)
+	// DEPRECATED (UnionNexus): r.setupBlogRoutes(api, publicV1, blogHandler)
+	// DEPRECATED (UnionNexus): r.setupPaymentRoutes(api, paymentHandler)
 	r.setupDocumentRoutes(api, documentHandler)
 	r.setupDepartmentRoutes(api, deptHandler)
 	r.setupWorkflowRoutes(api, wfHandler)
-	r.setupStudentRoutes(publicV1, api, studentHandler)
-}
-
-func (r *Router) setupStudentRoutes(public *echo.Group, protected *echo.Group, h *handlers.StudentHandler) {
-	SetupStudentRoutes(public, protected, h)
+	r.setupAIRoutes(api, aiHandler)
+	r.setupSignatureRoutes(api, signatureHandler)
 }
 
 func (r *Router) setupPaymentRoutes(g *echo.Group, h *handlers.PaymentHandler) {

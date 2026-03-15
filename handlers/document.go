@@ -136,9 +136,20 @@ func (h *DocumentHandler) GetDocument(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
 	}
 
+	// Load actor so we can enforce document-level visibility
+	var actor models.User
+	userIDStr, _ := c.Get("user_id").(string)
+	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
 	doc, err := h.documentService.GetDocument(tenantDB, id, []string{"Department", "Owner", "CreatedBy", "Versions"})
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	if !services.CanAccessDocument(&actor, doc) {
+		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to view this document"))
 	}
 
 	return c.JSON(http.StatusOK, response.Success(doc))
@@ -194,11 +205,126 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 	return c.JSON(http.StatusCreated, response.Success(version))
 }
 
+// DeleteDocument soft-deletes a document
+// DELETE /api/v1/documents/:id
+func (h *DocumentHandler) DeleteDocument(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	// Verify the document exists and belongs to this tenant
+	tenantID := c.Get("tenantID").(string)
+	var doc models.Document
+	if err := tenantDB.Where("id = ? AND tenant_id = ?", id, tenantID).First(&doc).Error; err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	if err := h.documentService.DeleteDocument(tenantDB, id); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to delete document"))
+	}
+
+	return c.JSON(http.StatusOK, response.SuccessWithMessage("Document deleted successfully", nil))
+}
+
+// UpdateDocument updates the metadata of an existing document
+// PATCH /api/v1/documents/:id
+func (h *DocumentHandler) UpdateDocument(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	tenantID := c.Get("tenantID").(string)
+	var doc models.Document
+	if err := tenantDB.Where("id = ? AND tenant_id = ?", id, tenantID).First(&doc).Error; err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	var req struct {
+		Title           string `json:"title"`
+		Description     string `json:"description"`
+		VisibilityLevel string `json:"visibility_level"`
+		Status          string `json:"status"`
+		Category        string `json:"category"`
+		DocumentType    string `json:"document_type"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
+	}
+
+	updates := map[string]interface{}{}
+	if req.Title != "" {
+		updates["title"] = req.Title
+	}
+	if req.Description != "" {
+		updates["description"] = req.Description
+	}
+	if req.VisibilityLevel != "" {
+		updates["visibility_level"] = req.VisibilityLevel
+	}
+	if req.Status != "" {
+		updates["status"] = req.Status
+	}
+	if req.Category != "" {
+		updates["category"] = req.Category
+	}
+	if req.DocumentType != "" {
+		updates["document_type"] = req.DocumentType
+	}
+
+	actorIDStr, _ := c.Get("user_id").(string)
+	actorID, _ := uuid.Parse(actorIDStr)
+	if actorID != uuid.Nil {
+		updates["last_modified_by_id"] = actorID
+	}
+
+	if err := h.documentService.UpdateDocument(tenantDB, id, updates); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update document"))
+	}
+
+	// Return updated document
+	var updated models.Document
+	tenantDB.First(&updated, id)
+	return c.JSON(http.StatusOK, response.Success(updated))
+}
+
+// GetVersions returns all versions of a document
+// GET /api/v1/documents/:id/versions
+func (h *DocumentHandler) GetVersions(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	var versions []models.DocumentVersion
+	if err := tenantDB.Where("document_id = ?", id).Order("version_number desc").Find(&versions).Error; err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch versions"))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(versions))
+}
+
 // =============================================
-// LEGACY HANDLERS (Union ZUTE)
+// LEGACY HANDLERS
 // =============================================
 
-// ReviewDocument handles approving/rejecting a specific document (LEGACY union review)
+// ReviewDocument handles approving/rejecting a specific document (legacy review)
 func (h *DocumentHandler) ReviewDocument(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
@@ -232,7 +358,7 @@ func (h *DocumentHandler) ReviewDocument(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Document review updated", nil))
 }
 
-// GetUserReviews returns document reviews for a specific user (LEGACY union reviews)
+// GetUserReviews returns document reviews for a specific user (legacy reviews)
 func (h *DocumentHandler) GetUserReviews(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {

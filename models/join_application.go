@@ -28,7 +28,6 @@ type JoinApplication struct {
 	TSManNo          string `json:"ts_man_no" gorm:"index"`
 	EmploymentNo     string `json:"employment_no"`
 	SalaryScale      string `json:"salary_scale"`
-	PreviousUnion    string `json:"previous_union"`
 	PayPoint         string `json:"pay_point"`
 	PayPointDistrict string `json:"pay_point_district"`
 

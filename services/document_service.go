@@ -54,9 +54,9 @@ func (s *DocumentService) ListDocuments(db *gorm.DB, tenantID string, filters ma
 	var docs []models.Document
 	query := db.Model(&models.Document{}).Where("tenant_id = ?", tenantID)
 
-	// Apply security scoping
+	// Apply role-based document visibility scoping
 	if actor != nil {
-		query = ApplyDepartmentFilter(query, actor)
+		query = ApplyDocumentVisibilityFilter(query, actor)
 	}
 
 	// Apply basic filters
@@ -156,7 +156,7 @@ func (s *DocumentService) GetAccessLogs(db *gorm.DB, docID uuid.UUID) ([]models.
 // LEGACY METHODS (Kept for backward compatibility)
 // =============================================
 
-// ReviewDocument updates the status of a specific document review (ZUTE/Union legacy)
+// ReviewDocument updates the status of a specific document review (legacy)
 func (s *DocumentService) ReviewDocument(db *gorm.DB, userID uuid.UUID, docType, status, comments string, reviewerID uuid.UUID) error {
 	now := time.Now()
 	review := models.DocumentReview{
@@ -179,7 +179,7 @@ func (s *DocumentService) ReviewDocument(db *gorm.DB, userID uuid.UUID, docType,
 	return db.Create(&review).Error
 }
 
-// GetUserDocumentReviews returns all document reviews for a user (ZUTE/Union legacy)
+// GetUserDocumentReviews returns all document reviews for a user (legacy)
 func (s *DocumentService) GetUserDocumentReviews(db *gorm.DB, userID uuid.UUID) ([]models.DocumentReview, error) {
 	var reviews []models.DocumentReview
 	if err := db.Where("user_id = ?", userID).Find(&reviews).Error; err != nil {

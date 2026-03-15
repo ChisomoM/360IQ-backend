@@ -47,42 +47,51 @@ type User struct {
 	RoleID uuid.UUID `json:"role_id" gorm:"type:uuid;index"`
 	Role   Role      `json:"role" gorm:"foreignKey:RoleID"`
 
-	// University-specific Fields (UNIDIS)
+	// University-specific Fields (UNIDIMS)
 	StaffNumber  string      `json:"staff_number" gorm:"index"`            // University staff ID
 	DepartmentID *uuid.UUID  `json:"department_id" gorm:"type:uuid;index"` // Foreign key to Department
 	Department   *Department `json:"department,omitempty" gorm:"foreignKey:DepartmentID;constraint:OnDelete:SET NULL"`
 	Position     string      `json:"position"` // e.g., "Registrar", "HR Officer", "Dean", "Lecturer"
 
-	IsActive        bool       `json:"is_active" gorm:"default:true;index"`
-	IsVerified      bool       `json:"is_verified" gorm:"default:false"`
-	AssignedRegions string     `json:"assigned_regions" gorm:"type:jsonb"` // JSON array
-	MyReferralCode  string     `json:"my_referral_code" gorm:"uniqueIndex"`
-	LastLoginAt     *time.Time `json:"last_login_at"`
+	IsActive    bool       `json:"is_active" gorm:"default:true;index"`
+	IsVerified  bool       `json:"is_verified" gorm:"default:false"`
+	LastLoginAt *time.Time `json:"last_login_at"`
 
-	// Expanded Fields from Join Form
-	NRC           string    `json:"nrc" gorm:"uniqueIndex"`
-	ContactNumber string    `json:"contact_number" gorm:"index"`
-	School        string    `json:"school"`
-	District      string    `json:"district" gorm:"index"`
-	Province      string    `json:"province"`
-	POBox         string    `json:"po_box"`
-	Gender        string    `json:"gender" gorm:"index"`
-	DateOfBirth   time.Time `json:"date_of_birth" gorm:"index"`
+	// ContactNumber is kept as it is generally useful for university staff.
+	ContactNumber string `json:"contact_number" gorm:"index"`
 
-	// Employment Details
-	TSManNo          string `json:"ts_man_no" gorm:"index"`
-	EmploymentNo     string `json:"employment_no"`
-	SalaryScale      string `json:"salary_scale"`
-	PreviousUnion    string `json:"previous_union"`
-	PayPoint         string `json:"pay_point"`
-	PayPointDistrict string `json:"pay_point_district"`
+	// ---------------------------------------------------------------
+	// DEPRECATED — Legacy fields from the UnionNexus teacher-union
+	// system. These are no longer used in UNIDIMS and should be
+	// removed in a future migration once confirmed safe to drop.
+	// ---------------------------------------------------------------
 
-	// Application Details
-	ApplicationDate  time.Time `json:"application_date"`
-	ReasonForJoining string    `json:"reason_for_joining"`
+	// Union regional-governance fields
+	AssignedRegions string `json:"assigned_regions" gorm:"type:jsonb"`  // Deprecated: replaced by DepartmentID
+	MyReferralCode  string `json:"my_referral_code" gorm:"uniqueIndex"` // Deprecated: referral system removed
 
-	// Documents (MinIO URLs)
-	NRCFront           string `json:"nrc_front"`
-	NRCBack            string `json:"nrc_back"`
-	ApplicantSignature string `json:"applicant_signature"`
+	// Union member identity / demographics
+	NRC         string    `json:"nrc" gorm:"uniqueIndex"`     // Deprecated: NRC not relevant for university staff DMS
+	School      string    `json:"school"`                     // Deprecated: teacher's school assignment
+	District    string    `json:"district" gorm:"index"`      // Deprecated: union regional hierarchy
+	Province    string    `json:"province"`                   // Deprecated: union regional hierarchy
+	POBox       string    `json:"po_box"`                     // Deprecated: union postal field
+	Gender      string    `json:"gender" gorm:"index"`        // Deprecated: union member demographics
+	DateOfBirth time.Time `json:"date_of_birth" gorm:"index"` // Deprecated: union member demographics
+
+	// Union employment details
+	TSManNo          string `json:"ts_man_no" gorm:"index"` // Deprecated: Teacher Service Management Number
+	EmploymentNo     string `json:"employment_no"`          // Deprecated: union employment number
+	SalaryScale      string `json:"salary_scale"`           // Deprecated: teacher salary scale
+	PayPoint         string `json:"pay_point"`              // Deprecated: teacher pay point
+	PayPointDistrict string `json:"pay_point_district"`     // Deprecated: teacher pay point district
+
+	// Union join-application fields
+	ApplicationDate  time.Time `json:"application_date"`   // Deprecated: union membership application date
+	ReasonForJoining string    `json:"reason_for_joining"` // Deprecated: union join reason
+
+	// Union document uploads (NRC scans, signature)
+	NRCFront           string `json:"nrc_front"`           // Deprecated: NRC document scan
+	NRCBack            string `json:"nrc_back"`            // Deprecated: NRC document scan
+	ApplicantSignature string `json:"applicant_signature"` // Deprecated: union join form signature
 }

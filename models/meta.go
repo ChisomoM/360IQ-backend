@@ -10,8 +10,8 @@ type TenantConfig struct {
 type TenantBranding struct {
 	LogoURL      string `json:"logo_url"`
 	PrimaryColor string `json:"primary_color"` // e.g., #1a2b3c
-	ShortName    string `json:"short_name"`    // zute
-	LongName     string `json:"long_name"`     // Zambia Union of Teachers
+	ShortName    string `json:"short_name"`    // avec
+	LongName     string `json:"long_name"`     // AVEC (Association for Vocational and Educational Change)
 	Tagline      string `json:"tagline"`
 }
 

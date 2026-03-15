@@ -68,15 +68,12 @@ func (s *PaymentService) RejectPayment(db *gorm.DB, id uuid.UUID, reason string,
 }
 
 // ListPayments retrieves payments with optional filtering
-func (s *PaymentService) ListPayments(db *gorm.DB, status string, studentID string) ([]models.Payment, error) {
+func (s *PaymentService) ListPayments(db *gorm.DB, status string) ([]models.Payment, error) {
 	var payments []models.Payment
-	query := db.Model(&models.Payment{}).Preload("User").Preload("Student").Preload("ProofDocument")
+	query := db.Model(&models.Payment{}).Preload("User").Preload("ProofDocument")
 
 	if status != "" {
 		query = query.Where("status = ?", status)
-	}
-	if studentID != "" {
-		query = query.Where("student_id = ?", studentID)
 	}
 
 	if err := query.Order("payment_date desc").Find(&payments).Error; err != nil {
@@ -88,7 +85,7 @@ func (s *PaymentService) ListPayments(db *gorm.DB, status string, studentID stri
 // GetPayment retrieves a single payment
 func (s *PaymentService) GetPayment(db *gorm.DB, id uuid.UUID) (*models.Payment, error) {
 	var payment models.Payment
-	if err := db.Preload("User").Preload("Student").Preload("ProofDocument").First(&payment, id).Error; err != nil {
+	if err := db.Preload("User").Preload("ProofDocument").First(&payment, id).Error; err != nil {
 		return nil, err
 	}
 	return &payment, nil

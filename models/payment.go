@@ -40,10 +40,6 @@ const (
 type Payment struct {
 	BaseModel
 
-	// Link to Student (or Applicant via UserID)
-	StudentID *uuid.UUID `json:"student_id" gorm:"type:uuid;index"`
-	Student   *Student   `json:"student,omitempty" gorm:"foreignKey:StudentID"`
-
 	UserID uuid.UUID `json:"user_id" gorm:"type:uuid;index;not null"`
 	User   User      `json:"user" gorm:"foreignKey:UserID"`
 

@@ -39,6 +39,12 @@ type Config struct {
 
 	// JWT Configuration
 	JWTSecret string
+
+	// AI Configuration (Block 3 — Document Intelligence)
+	AIProvider   string // "openai" | "gemini"
+	AIModel      string // e.g. "gpt-4o-mini" or "gemini-2.0-flash"
+	OpenAIApiKey string
+	GeminiApiKey string
 }
 
 // Load reads configuration from environment variables
@@ -136,6 +142,12 @@ func Load() (*Config, error) {
 
 		// JWT
 		JWTSecret: getEnv("JWT_SECRET"),
+
+		// AI
+		AIProvider:   getEnv("AI_PROVIDER"),
+		AIModel:      getEnv("AI_MODEL"),
+		OpenAIApiKey: getEnv("OPENAI_API_KEY"),
+		GeminiApiKey: getEnv("GEMINI_API_KEY"),
 	}
 
 	return config, nil
