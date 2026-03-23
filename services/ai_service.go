@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"strings"
 	"unicode/utf8"
 )
@@ -11,6 +12,33 @@ import (
 // AIClient is the provider-agnostic interface for language model completions.
 type AIClient interface {
 	Complete(ctx context.Context, prompt string) (string, error)
+}
+
+// FallbackClient tries the primary client first; on any error it falls back to the secondary.
+type FallbackClient struct {
+	primary   AIClient
+	secondary AIClient
+}
+
+func NewFallbackClient(primary, secondary AIClient) *FallbackClient {
+	return &FallbackClient{primary: primary, secondary: secondary}
+}
+
+func (f *FallbackClient) Complete(ctx context.Context, prompt string) (string, error) {
+	log.Println("[AI] FallbackClient: trying primary client")
+	result, err := f.primary.Complete(ctx, prompt)
+	if err == nil {
+		log.Println("[AI] FallbackClient: primary succeeded")
+		return result, nil
+	}
+	log.Printf("[AI] FallbackClient: primary failed (%v), trying secondary", err)
+	result, err = f.secondary.Complete(ctx, prompt)
+	if err != nil {
+		log.Printf("[AI] FallbackClient: secondary also failed (%v)", err)
+		return "", err
+	}
+	log.Println("[AI] FallbackClient: secondary succeeded")
+	return result, nil
 }
 
 // DocumentSummary holds the structured result of a summarise operation.
@@ -118,6 +146,42 @@ Document Content:
 		}, nil
 	}
 	return &result, nil
+}
+
+// Chat handles conversational AI requests with optional document context.
+func (s *AIService) Chat(ctx context.Context, userMessage string, conversationHistory []map[string]string) (string, error) {
+	// Build conversation context
+	systemPrompt := `You are a helpful AI assistant for a university document management system (DIMS).
+You assist users with:
+- Summarizing and analyzing documents
+- Answering questions about university policies and procedures
+- Providing insights from stored documents
+- General office document management questions
+
+Be concise, helpful, and professional. If you don't know something, say so honestly.`
+
+	// Build the message history for the API
+	messages := []map[string]string{
+		{"role": "system", "content": systemPrompt},
+	}
+
+	// Add conversation history
+	if len(conversationHistory) > 0 {
+		messages = append(messages, conversationHistory...)
+	}
+
+	// Add current user message
+	messages = append(messages, map[string]string{"role": "user", "content": userMessage})
+
+	// For now, just send the user's message to the model as a simple prompt
+	// (In a real implementation, you'd pass the full conversation history to the API)
+	prompt := systemPrompt + "\n\nUser: " + userMessage
+	response, err := s.client.Complete(ctx, prompt)
+	if err != nil {
+		return "", fmt.Errorf("AI chat: %w", err)
+	}
+
+	return strings.TrimSpace(response), nil
 }
 
 // extractJSON strips markdown code fences that some models wrap JSON responses in.

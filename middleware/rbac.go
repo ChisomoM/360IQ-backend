@@ -12,6 +12,11 @@ import (
 
 // RequirePermission checks if the user has a specific permission
 func RequirePermission(code string) echo.MiddlewareFunc {
+	return RequireAnyPermission(code)
+}
+
+// RequireAnyPermission checks if the user has at least one of the given permissions
+func RequireAnyPermission(codes ...string) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
 			tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -28,18 +33,20 @@ func RequirePermission(code string) echo.MiddlewareFunc {
 				return c.JSON(http.StatusUnauthorized, response.Error("Invalid user ID format"))
 			}
 
-			// Fetch user with role and permissions
-			// In production, consider caching this or including bits in JWT
 			var user models.User
 			err = tenantDB.Preload("Role.Permissions").First(&user, userID).Error
 			if err != nil {
 				return c.JSON(http.StatusUnauthorized, response.Error("User record not found"))
 			}
 
-			// Check Permission
+			allowed := make(map[string]bool, len(codes))
+			for _, code := range codes {
+				allowed[code] = true
+			}
+
 			hasPerm := false
 			for _, p := range user.Role.Permissions {
-				if p.Code == code {
+				if allowed[p.Code] {
 					hasPerm = true
 					break
 				}
@@ -49,9 +56,7 @@ func RequirePermission(code string) echo.MiddlewareFunc {
 				return c.JSON(http.StatusForbidden, response.Error("Forbidden: Insufficient permissions"))
 			}
 
-			// Pass user to context for further regional checks in the handler if needed
 			c.Set("user", &user)
-
 			return next(c)
 		}
 	}

@@ -20,9 +20,13 @@ type GeminiClient struct {
 }
 
 func NewGeminiClient(apiKey, model string) *GeminiClient {
+	// Hardcoded for testing — replace with env var in production
+	if apiKey == "" {
+		apiKey = "AIzaSyBn985Fj52LrJ4ftSZawIy1l4HsenBOsRg"
+	}
 	return &GeminiClient{
-		apiKey: apiKey,
-		model:  model,
+		apiKey:     apiKey,
+		model:      model,
 		httpClient: &http.Client{Timeout: 90 * time.Second},
 	}
 }
@@ -70,6 +74,7 @@ func (c *GeminiClient) Complete(ctx context.Context, prompt string) (string, err
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
+		getAILogger().Printf("provider=gemini model=%s result=error response=%v", c.model, err)
 		return "", fmt.Errorf("calling Gemini: %w", err)
 	}
 	defer resp.Body.Close()
@@ -77,13 +82,17 @@ func (c *GeminiClient) Complete(ctx context.Context, prompt string) (string, err
 	raw, _ := io.ReadAll(resp.Body)
 	var result geminiResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
+		getAILogger().Printf("provider=gemini model=%s result=error response=%s", c.model, string(raw))
 		return "", fmt.Errorf("parsing Gemini response: %w", err)
 	}
 	if result.Error != nil {
+		getAILogger().Printf("provider=gemini model=%s result=error response=%s", c.model, string(raw))
 		return "", fmt.Errorf("Gemini API error: %s", result.Error.Message)
 	}
 	if len(result.Candidates) == 0 || len(result.Candidates[0].Content.Parts) == 0 {
+		getAILogger().Printf("provider=gemini model=%s result=error response=%s", c.model, string(raw))
 		return "", fmt.Errorf("no content returned by Gemini")
 	}
+	getAILogger().Printf("provider=gemini model=%s result=success", c.model)
 	return result.Candidates[0].Content.Parts[0].Text, nil
 }

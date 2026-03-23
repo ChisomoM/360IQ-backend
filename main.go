@@ -125,34 +125,27 @@ func main() {
 	blogService := services.NewBlogService()
 	blogHandler := handlers.NewBlogHandler(blogService)
 
-	// AI Stack — provider selected by AI_PROVIDER env var ("gemini" or "openai").
-	// Defaults to gemini if GEMINI_API_KEY is set, openai if OPENAI_API_KEY is set.
-	var aiService *services.AIService
-	switch {
-	case cfg.AIProvider == "gemini" || (cfg.AIProvider == "" && cfg.GeminiApiKey != ""):
-		aiModel := cfg.AIModel
-		if aiModel == "" {
-			aiModel = "gemini-2.0-flash"
-		}
-		geminiClient := clients.NewGeminiClient(cfg.GeminiApiKey, aiModel)
-		aiService = services.NewAIService(geminiClient)
-		sugar.Infof("AI service initialised (provider=gemini model=%s)", aiModel)
-	case cfg.AIProvider == "openai" || (cfg.AIProvider == "" && cfg.OpenAIApiKey != ""):
-		aiModel := cfg.AIModel
-		if aiModel == "" {
-			aiModel = "gpt-4o-mini"
-		}
-		openaiClient := clients.NewOpenAIClient(cfg.OpenAIApiKey, aiModel, sugar)
-		aiService = services.NewAIService(openaiClient)
-		sugar.Infof("AI service initialised (provider=openai model=%s)", aiModel)
-	default:
-		sugar.Warn("No AI provider configured — set GEMINI_API_KEY or OPENAI_API_KEY in .env. AI endpoints will return 503.")
+	// AI Stack — Claude is primary, Gemini is automatic fallback.
+	// Keys are hardcoded in the client constructors for testing; env vars override them.
+	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
+	claudeModel := "claude-sonnet-4-6"
+	geminiModel := "gemini-2.5-flash"
+	if cfg.AIModel != "" && (cfg.AIProvider == "gemini" || cfg.AIProvider == "") {
+		geminiModel = cfg.AIModel
 	}
+
+	claudeClient := clients.NewClaudeClient(cfg.ClaudeApiKey, claudeModel)
+	geminiClient := clients.NewGeminiClient(cfg.GeminiApiKey, geminiModel)
+	aiService := services.NewAIService(services.NewFallbackClient(claudeClient, geminiClient))
+	sugar.Infof("AI service initialised (primary=claude/%s fallback=gemini/%s)", claudeModel, geminiModel)
 	extractionService := services.NewExtractionService(minioClient, cfg)
 	aiHandler := handlers.NewAIHandler(documentService, extractionService, aiService)
 
 	signatureService := services.NewSignatureService(emailService)
 	signatureHandler := handlers.NewSignatureHandler(signatureService)
+
+	hrService := services.NewHRService()
+	hrHandler := handlers.NewHRHandler(hrService)
 
 	// Prevent unused variable error until handlers are implemented
 	_ = uploadService
@@ -178,7 +171,7 @@ func main() {
 
 	// Initialize Router
 	router := routes.NewRouter(e, cfg, sugar)
-	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler)
+	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler, hrHandler)
 
 	// Graceful shutdown
 	go func() {

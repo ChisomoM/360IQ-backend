@@ -132,6 +132,16 @@ func (s *UserService) ListUsers(db *gorm.DB, actor *models.User, filters map[str
 
 // CreateUser creates a new user directly (Admin function)
 func (s *UserService) CreateUser(db *gorm.DB, user *models.User, password string, regions []string) error {
+	if user.RoleID == uuid.Nil {
+		return errors.New("role_id is required")
+	}
+
+	var roleCount int64
+	db.Model(&models.Role{}).Where("id = ?", user.RoleID).Count(&roleCount)
+	if roleCount == 0 {
+		return errors.New("invalid role_id: role does not exist")
+	}
+
 	// Check if user already exists
 	var count int64
 	db.Model(&models.User{}).Where("email = ?", user.Email).Count(&count)

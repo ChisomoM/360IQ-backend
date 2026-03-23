@@ -5,7 +5,7 @@ package response
 //
 //	{ "status": 0|1, "message": "...", "data": ... }
 type Response struct {
-	Status  int         `json:"status"`  // 0 = success, 1 = error
+	Status  int         `json:"status"` // 0 = success, 1 = error
 	Message string      `json:"message"`
 	Data    interface{} `json:"data"`
 }

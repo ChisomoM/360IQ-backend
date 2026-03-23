@@ -10,9 +10,8 @@ import (
 func (r *Router) setupAnalyticsRoutes(api *echo.Group, h *handlers.AnalyticsHandler) {
 	analytics := api.Group("/analytics")
 	{
-		// Legacy endpoints (Union/Member focused)
-		analytics.GET("/dashboard", h.GetDashboardStats, middleware.RequirePermission("view_region_members"))
-		analytics.GET("/regions", h.GetRegionalAnalytics, middleware.RequirePermission("view_region_members"))
-		analytics.GET("/export/users", h.ExportUsersCSV, middleware.RequirePermission("view_region_members"))
+		analytics.GET("/dashboard", h.GetDashboardStats, middleware.RequirePermission("view_program_analytics"))
+		analytics.GET("/export/csv", h.ExportDocumentsCSV, middleware.RequirePermission("export_analytics_data"))
+		analytics.GET("/export/pdf", h.ExportAnalyticsPDF, middleware.RequirePermission("export_analytics_data"))
 	}
 }

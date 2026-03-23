@@ -48,4 +48,15 @@ type SignatureRequest struct {
 
 	// Ordering — when a document requires multiple sequential signers
 	SignOrder int `json:"sign_order" gorm:"default:1"`
+
+	// Reference to the DocumentVersion that contains the embedded signature
+	SignedVersionID *uuid.UUID `json:"signed_version_id" gorm:"type:uuid;index"`
+
+	// Position of the signature field as set by the requester (normalized 0-1 relative to page dimensions).
+	// All five values are established at request-creation time so the signer knows exactly where to sign.
+	SignaturePage int     `json:"signature_page" gorm:"default:1"`
+	SignatureX    float64 `json:"signature_x" gorm:"default:0.0"`
+	SignatureY    float64 `json:"signature_y" gorm:"default:0.0"`
+	SignatureW    float64 `json:"signature_w" gorm:"default:0.25"` // width  as fraction of page width
+	SignatureH    float64 `json:"signature_h" gorm:"default:0.05"` // height as fraction of page height
 }

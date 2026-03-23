@@ -34,11 +34,16 @@ func (h *SignatureHandler) RequestSignature(c echo.Context) error {
 	}
 
 	var body struct {
-		DocumentID string  `json:"document_id"`
-		SignerID   string  `json:"signer_id"`
-		Message    string  `json:"message"`
-		ExpiryDays int     `json:"expiry_days"` // 0 = no expiry
-		SignOrder  int     `json:"sign_order"`
+		DocumentID    string  `json:"document_id"`
+		SignerID      string  `json:"signer_id"`
+		Message       string  `json:"message"`
+		ExpiryDays    int     `json:"expiry_days"` // 0 = no expiry
+		SignOrder     int     `json:"sign_order"`
+		SignaturePage int     `json:"signature_page"`
+		SignatureX    float64 `json:"signature_x"`
+		SignatureY    float64 `json:"signature_y"`
+		SignatureW    float64 `json:"signature_w"`
+		SignatureH    float64 `json:"signature_h"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
@@ -59,12 +64,18 @@ func (h *SignatureHandler) RequestSignature(c echo.Context) error {
 		expiresAt = &t
 	}
 
-	signOrder := body.SignOrder
-	if signOrder < 1 {
-		signOrder = 1
+	reqParams := services.RequestParams{
+		Message:       body.Message,
+		ExpiresAt:     expiresAt,
+		SignOrder:     body.SignOrder,
+		SignaturePage: body.SignaturePage,
+		SignatureX:    body.SignatureX,
+		SignatureY:    body.SignatureY,
+		SignatureW:    body.SignatureW,
+		SignatureH:    body.SignatureH,
 	}
 
-	req, err := h.signatureService.RequestSignature(tenantDB, documentID, requesterID, signerID, body.Message, expiresAt, signOrder)
+	req, err := h.signatureService.RequestSignature(tenantDB, documentID, requesterID, signerID, reqParams)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
 	}
@@ -91,7 +102,19 @@ func (h *SignatureHandler) Sign(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	req, err := h.signatureService.Sign(tenantDB, requestID, signerID)
+	var body struct {
+		SignedVersionID string `json:"signed_version_id"`
+	}
+	_ = c.Bind(&body)
+
+	params := services.SignParams{}
+	if body.SignedVersionID != "" {
+		if vid, parseErr := uuid.Parse(body.SignedVersionID); parseErr == nil {
+			params.SignedVersionID = &vid
+		}
+	}
+
+	req, err := h.signatureService.Sign(tenantDB, requestID, signerID, params)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
 	}

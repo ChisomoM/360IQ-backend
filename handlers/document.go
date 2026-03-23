@@ -5,6 +5,7 @@ import (
 	"backend/pkg/response"
 	"backend/services"
 	"fmt"
+	"io"
 	"net/http"
 
 	"github.com/google/uuid"
@@ -172,6 +173,35 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 	actorID, _ := uuid.Parse(actorIDStr)
 	tenantID := c.Get("tenantID").(string)
 
+	var actor models.User
+	if err := tenantDB.Preload("Role.Permissions").First(&actor, "id = ?", actorIDStr).Error; err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
+	doc, err := h.documentService.GetDocument(tenantDB, docID, nil)
+	if err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	isDesignatedSigner := false
+	var sigReq models.SignatureRequest
+	if err := tenantDB.Where("document_id = ? AND signer_id = ? AND status IN ?", docID, actor.ID, []string{"pending", "signed"}).First(&sigReq).Error; err == nil {
+		isDesignatedSigner = true
+	}
+
+	hasManage := false
+	for _, p := range actor.Role.Permissions {
+		if p.Code == "manage_documents" {
+			hasManage = true
+			break
+		}
+	}
+
+	// Must be either a designated signer, have manage_documents permission, or be the document owner
+	if !isDesignatedSigner && !hasManage && doc.OwnerID != actor.ID {
+		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to upload versions to this document"))
+	}
+
 	// Parse file
 	file, header, err := c.Request().FormFile("file")
 	if err != nil {
@@ -318,6 +348,77 @@ func (h *DocumentHandler) GetVersions(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response.Success(versions))
+}
+
+// DownloadDocument streams the file for a document directly from MinIO to the client.
+// GET /api/v1/documents/:id/download
+func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	var actor models.User
+	userIDStr, _ := c.Get("user_id").(string)
+	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
+	tenant := c.Get("tenantID").(string)
+
+	doc, err := h.documentService.GetDocument(tenantDB, id, nil)
+	if err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+	}
+
+	if !services.CanAccessDocument(&actor, doc) {
+		var sigReq models.SignatureRequest
+		err := tenantDB.
+			Where("document_id = ? AND signer_id = ? AND status IN ?", id, actor.ID, []string{"pending", "signed"}).
+			First(&sigReq).Error
+		if err != nil {
+			return c.JSON(http.StatusForbidden, response.Error("You do not have permission to download this document"))
+		}
+	}
+
+	obj, err := h.uploadService.GetFile(tenant, doc.FilePath)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to retrieve file from storage"))
+	}
+	defer obj.Close()
+
+	info, err := obj.Stat()
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to read file metadata"))
+	}
+
+	contentType := doc.FileType
+	if contentType == "" {
+		contentType = info.ContentType
+	}
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	fileName := doc.FileName
+	if fileName == "" {
+		fileName = doc.FilePath
+	}
+
+	c.Response().Header().Set(echo.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	c.Response().Header().Set("Content-Length", fmt.Sprintf("%d", info.Size))
+
+	_, copyErr := io.Copy(c.Response().Writer, obj)
+	if copyErr != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to stream file"))
+	}
+
+	return nil
 }
 
 // =============================================

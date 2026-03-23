@@ -68,11 +68,11 @@ type User struct {
 
 	// Union regional-governance fields
 	AssignedRegions string `json:"assigned_regions" gorm:"type:jsonb"`  // Deprecated: replaced by DepartmentID
-	MyReferralCode  string `json:"my_referral_code" gorm:"uniqueIndex"` // Deprecated: referral system removed
+	MyReferralCode  string `json:"my_referral_code"` // Deprecated: referral system removed
 
 	// Union member identity / demographics
-	NRC         string    `json:"nrc" gorm:"uniqueIndex"`     // Deprecated: NRC not relevant for university staff DMS
-	School      string    `json:"school"`                     // Deprecated: teacher's school assignment
+	NRC         string    `json:"nrc"`             // Deprecated: NRC not relevant for university staff DMS
+	School      string    `json:"school"`                    // Deprecated: teacher's school assignment
 	District    string    `json:"district" gorm:"index"`      // Deprecated: union regional hierarchy
 	Province    string    `json:"province"`                   // Deprecated: union regional hierarchy
 	POBox       string    `json:"po_box"`                     // Deprecated: union postal field

@@ -46,6 +46,7 @@ func (r *Router) Setup(
 	wfHandler *handlers.WorkflowHandler,
 	aiHandler *handlers.AIHandler,
 	signatureHandler *handlers.SignatureHandler,
+	hrHandler *handlers.HRHandler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -100,6 +101,7 @@ func (r *Router) Setup(
 	r.setupWorkflowRoutes(api, wfHandler)
 	r.setupAIRoutes(api, aiHandler)
 	r.setupSignatureRoutes(api, signatureHandler)
+	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 }
 
 func (r *Router) setupPaymentRoutes(g *echo.Group, h *handlers.PaymentHandler) {

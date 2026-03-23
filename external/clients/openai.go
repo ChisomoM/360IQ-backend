@@ -24,10 +24,10 @@ type OpenAIClient struct {
 
 func NewOpenAIClient(apiKey, model string, logger *zap.SugaredLogger) *OpenAIClient {
 	return &OpenAIClient{
-		apiKey: apiKey,
-		model:  model,
+		apiKey:     apiKey,
+		model:      model,
 		httpClient: &http.Client{Timeout: 90 * time.Second},
-		logger: logger,
+		logger:     logger,
 	}
 }
 
@@ -79,7 +79,7 @@ func (c *OpenAIClient) Complete(ctx context.Context, prompt string) (string, err
 		"method", httpReq.Method,
 		"url", httpReq.URL.String(),
 		"headers", map[string]string{
-			"Content-Type": httpReq.Header.Get("Content-Type"),
+			"Content-Type":  httpReq.Header.Get("Content-Type"),
 			"Authorization": fmt.Sprintf("Bearer %s...(key length: %d)", c.apiKey[:min(10, len(c.apiKey))], len(c.apiKey)),
 		},
 		"request_body", string(body),

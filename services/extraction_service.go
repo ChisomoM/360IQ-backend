@@ -9,13 +9,57 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 
+	"backend/models"
 	config "backend/pkg"
 
 	"github.com/ledongthuc/pdf"
 	"github.com/minio/minio-go/v7"
+	"github.com/xuri/excelize/v2"
 )
+
+// ColumnKind indicates whether a spreadsheet column contains numeric or categorical data.
+type ColumnKind string
+
+const (
+	ColumnNumeric     ColumnKind = "numeric"
+	ColumnCategorical ColumnKind = "categorical"
+)
+
+// ColumnMeta holds metadata for a single column header.
+type ColumnMeta struct {
+	Name string     `json:"name"`
+	Kind ColumnKind `json:"kind"`
+}
+
+// SheetData holds the parsed content of one worksheet.
+type SheetData struct {
+	Name    string          `json:"name"`
+	Columns []ColumnMeta    `json:"columns"`
+	Rows    [][]interface{} `json:"rows"`
+}
+
+// SpreadsheetData is the structured response returned by ExtractTableData.
+type SpreadsheetData struct {
+	Sheets []SheetData `json:"sheets"`
+}
+
+// ComparisonSeries holds projected row data for one document in a side-by-side comparison.
+type ComparisonSeries struct {
+	DocumentID string          `json:"document_id"`
+	Title      string          `json:"title"`
+	FileName   string          `json:"file_name"`
+	Rows       [][]interface{} `json:"rows"`
+}
+
+// ComparisonData is the structured response for a multi-document comparison.
+type ComparisonData struct {
+	SharedColumns []ColumnMeta       `json:"shared_columns"`
+	Series        []ComparisonSeries `json:"series"`
+}
 
 // ExtractionService downloads files from MinIO and extracts their text content
 // for use by the AI service.
@@ -38,7 +82,10 @@ func (s *ExtractionService) ExtractText(tenantID, filePath string) (string, erro
 		return "", fmt.Errorf("storage client not initialised")
 	}
 
-	bucketName := strings.ReplaceAll(tenantID, "_", "-") // MinIO does not allow underscores in bucket names
+	bucketName, err := sanitizeBucketName(tenantID)
+	if err != nil {
+		return "", fmt.Errorf("invalid bucket name: %w", err)
+	}
 	obj, err := s.minioClient.GetObject(context.Background(), bucketName, filePath, minio.GetObjectOptions{})
 	if err != nil {
 		return "", fmt.Errorf("fetching file from storage: %w", err)
@@ -101,6 +148,7 @@ func extractDOCX(data []byte) (string, error) {
 }
 
 // extractXLSX unzips an .xlsx file and pulls text from the shared strings table.
+// This is the lightweight text-only path used by the AI summarizer.
 func extractXLSX(data []byte) (string, error) {
 	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
 	if err != nil {
@@ -118,6 +166,314 @@ func extractXLSX(data []byte) (string, error) {
 	}
 	// No shared strings means the file may only have inline numbers — return empty gracefully.
 	return "", nil
+}
+
+// ─── Structured table extraction ────────────────────────────────────────────
+
+// ExtractTableData fetches a spreadsheet from MinIO and returns structured
+// row/column data suitable for chart rendering. Supports .xlsx, .xls, and .csv.
+func (s *ExtractionService) ExtractTableData(tenantID, filePath string) (*SpreadsheetData, error) {
+	if s.minioClient == nil {
+		return nil, fmt.Errorf("storage client not initialised")
+	}
+
+	ext := strings.ToLower(filepath.Ext(filePath))
+	if ext != ".xlsx" && ext != ".xls" && ext != ".csv" {
+		return nil, fmt.Errorf("chart data extraction not supported for file type: %s", ext)
+	}
+
+	bucketName, err := sanitizeBucketName(tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid bucket name: %w", err)
+	}
+
+	obj, err := s.minioClient.GetObject(context.Background(), bucketName, filePath, minio.GetObjectOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("fetching file from storage: %w", err)
+	}
+	defer obj.Close()
+
+	data, err := io.ReadAll(obj)
+	if err != nil {
+		return nil, fmt.Errorf("reading file data: %w", err)
+	}
+
+	if ext == ".csv" {
+		return extractCSVTableData(data)
+	}
+	return extractXLSXTableData(data)
+}
+
+// extractXLSXTableData parses an xlsx/xls byte slice into a SpreadsheetData using excelize.
+func extractXLSXTableData(data []byte) (*SpreadsheetData, error) {
+	f, err := excelize.OpenReader(bytes.NewReader(data))
+	if err != nil {
+		return nil, fmt.Errorf("opening xlsx: %w", err)
+	}
+	defer f.Close()
+
+	var result SpreadsheetData
+
+	for _, sheetName := range f.GetSheetList() {
+		rows, err := f.GetRows(sheetName)
+		if err != nil || len(rows) == 0 {
+			continue
+		}
+
+		headers := rows[0]
+		dataRows := rows[1:]
+		colCount := len(headers)
+		if colCount == 0 {
+			continue
+		}
+
+		kinds := inferColumnKinds(headers, dataRows)
+
+		var parsedRows [][]interface{}
+		for _, row := range dataRows {
+			// Skip completely blank rows
+			blank := true
+			for _, cell := range row {
+				if strings.TrimSpace(cell) != "" {
+					blank = false
+					break
+				}
+			}
+			if blank {
+				continue
+			}
+
+			parsed := make([]interface{}, colCount)
+			for i := 0; i < colCount; i++ {
+				var cell string
+				if i < len(row) {
+					cell = strings.TrimSpace(row[i])
+				}
+				if kinds[i] == ColumnNumeric {
+					if v, err := strconv.ParseFloat(cell, 64); err == nil {
+						parsed[i] = v
+					} else {
+						parsed[i] = nil
+					}
+				} else {
+					parsed[i] = cell
+				}
+			}
+			parsedRows = append(parsedRows, parsed)
+		}
+
+		columns := make([]ColumnMeta, colCount)
+		for i, h := range headers {
+			columns[i] = ColumnMeta{Name: h, Kind: kinds[i]}
+		}
+
+		result.Sheets = append(result.Sheets, SheetData{
+			Name:    sheetName,
+			Columns: columns,
+			Rows:    parsedRows,
+		})
+	}
+
+	if len(result.Sheets) == 0 {
+		return nil, fmt.Errorf("no readable sheets found in spreadsheet")
+	}
+	return &result, nil
+}
+
+// extractCSVTableData parses a CSV byte slice into a single-sheet SpreadsheetData.
+func extractCSVTableData(data []byte) (*SpreadsheetData, error) {
+	reader := csv.NewReader(bytes.NewReader(data))
+	records, err := reader.ReadAll()
+	if err != nil {
+		return nil, fmt.Errorf("parsing CSV: %w", err)
+	}
+	if len(records) == 0 {
+		return nil, fmt.Errorf("CSV file is empty")
+	}
+
+	headers := records[0]
+	dataRows := records[1:]
+	colCount := len(headers)
+
+	kinds := inferColumnKinds(headers, dataRows)
+
+	var parsedRows [][]interface{}
+	for _, row := range dataRows {
+		parsed := make([]interface{}, colCount)
+		for i := 0; i < colCount; i++ {
+			var cell string
+			if i < len(row) {
+				cell = strings.TrimSpace(row[i])
+			}
+			if kinds[i] == ColumnNumeric {
+				if v, err := strconv.ParseFloat(cell, 64); err == nil {
+					parsed[i] = v
+				} else {
+					parsed[i] = nil
+				}
+			} else {
+				parsed[i] = cell
+			}
+		}
+		parsedRows = append(parsedRows, parsed)
+	}
+
+	columns := make([]ColumnMeta, colCount)
+	for i, h := range headers {
+		columns[i] = ColumnMeta{Name: h, Kind: kinds[i]}
+	}
+
+	return &SpreadsheetData{
+		Sheets: []SheetData{{
+			Name:    "Sheet1",
+			Columns: columns,
+			Rows:    parsedRows,
+		}},
+	}, nil
+}
+
+// CompareDocuments extracts and aligns tabular data from multiple spreadsheet documents
+// for side-by-side chart rendering. Uses only the first sheet from each document.
+// Only columns whose names appear in ALL documents (case-insensitive) are returned.
+func (s *ExtractionService) CompareDocuments(tenantID string, docs []models.Document) (*ComparisonData, error) {
+	type sheetResult struct {
+		sheet *SheetData
+		err   error
+	}
+
+	results := make([]sheetResult, len(docs))
+	var wg sync.WaitGroup
+	for i, doc := range docs {
+		wg.Add(1)
+		go func(i int, doc models.Document) {
+			defer wg.Done()
+			data, err := s.ExtractTableData(tenantID, doc.FilePath)
+			if err != nil {
+				results[i] = sheetResult{err: err}
+				return
+			}
+			if len(data.Sheets) == 0 {
+				results[i] = sheetResult{err: fmt.Errorf("document %q has no readable sheets", doc.Title)}
+				return
+			}
+			first := data.Sheets[0]
+			results[i] = sheetResult{sheet: &first}
+		}(i, doc)
+	}
+	wg.Wait()
+
+	for _, r := range results {
+		if r.err != nil {
+			return nil, r.err
+		}
+	}
+
+	// Build per-document column lookup: lowercase name → ColumnMeta
+	colMaps := make([]map[string]ColumnMeta, len(results))
+	for i, r := range results {
+		m := make(map[string]ColumnMeta, len(r.sheet.Columns))
+		for _, c := range r.sheet.Columns {
+			m[strings.ToLower(c.Name)] = c
+		}
+		colMaps[i] = m
+	}
+
+	// Intersection: keep columns from the first doc that are present in all others
+	var sharedCols []ColumnMeta
+	for _, col := range results[0].sheet.Columns {
+		lower := strings.ToLower(col.Name)
+		inAll := true
+		for j := 1; j < len(colMaps); j++ {
+			if _, ok := colMaps[j][lower]; !ok {
+				inAll = false
+				break
+			}
+		}
+		if inAll {
+			sharedCols = append(sharedCols, col)
+		}
+	}
+	if len(sharedCols) == 0 {
+		return nil, fmt.Errorf("no matching column names found across the selected documents")
+	}
+
+	// Map shared column lower-name → index in sharedCols slice
+	sharedIdx := make(map[string]int, len(sharedCols))
+	for i, c := range sharedCols {
+		sharedIdx[strings.ToLower(c.Name)] = i
+	}
+
+	// Project each document's rows to the shared column set
+	series := make([]ComparisonSeries, len(docs))
+	for i, doc := range docs {
+		sheet := results[i].sheet
+
+		// Map: shared-column index → original column index in this sheet
+		colIndexMap := make(map[int]int, len(sharedCols))
+		for j, c := range sheet.Columns {
+			if si, ok := sharedIdx[strings.ToLower(c.Name)]; ok {
+				colIndexMap[si] = j
+			}
+		}
+
+		projected := make([][]interface{}, 0, len(sheet.Rows))
+		for _, row := range sheet.Rows {
+			projRow := make([]interface{}, len(sharedCols))
+			for si := range sharedCols {
+				if origIdx, ok := colIndexMap[si]; ok && origIdx < len(row) {
+					projRow[si] = row[origIdx]
+				}
+			}
+			projected = append(projected, projRow)
+		}
+
+		series[i] = ComparisonSeries{
+			DocumentID: doc.ID.String(),
+			Title:      doc.Title,
+			FileName:   doc.FileName,
+			Rows:       projected,
+		}
+	}
+
+	return &ComparisonData{
+		SharedColumns: sharedCols,
+		Series:        series,
+	}, nil
+}
+
+// inferColumnKinds samples up to 10 rows per column and tags each as numeric or
+// categorical based on whether ≥60% of non-empty values parse as float64.
+func inferColumnKinds(headers []string, rows [][]string) []ColumnKind {
+	const sampleSize = 10
+	colCount := len(headers)
+	kinds := make([]ColumnKind, colCount)
+
+	for i := 0; i < colCount; i++ {
+		numericCount := 0
+		totalCount := 0
+		for _, row := range rows {
+			if totalCount >= sampleSize {
+				break
+			}
+			if i >= len(row) {
+				continue
+			}
+			cell := strings.TrimSpace(row[i])
+			if cell == "" {
+				continue
+			}
+			totalCount++
+			if _, err := strconv.ParseFloat(cell, 64); err == nil {
+				numericCount++
+			}
+		}
+		if totalCount > 0 && float64(numericCount)/float64(totalCount) >= 0.6 {
+			kinds[i] = ColumnNumeric
+		} else {
+			kinds[i] = ColumnCategorical
+		}
+	}
+	return kinds
 }
 
 // xmlCharData decodes an XML stream and concatenates all character data tokens.

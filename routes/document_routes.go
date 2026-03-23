@@ -17,7 +17,8 @@ func (r *Router) setupDocumentRoutes(api *echo.Group, h *handlers.DocumentHandle
 		documents.PATCH("/:id", h.UpdateDocument, middleware.RequirePermission("manage_documents"))
 		documents.DELETE("/:id", h.DeleteDocument, middleware.RequirePermission("manage_documents"))
 		documents.GET("/:id/versions", h.GetVersions, middleware.RequirePermission("view_documents"))
-		documents.POST("/:id/versions", h.CreateVersion, middleware.RequirePermission("manage_documents"))
+		documents.POST("/:id/versions", h.CreateVersion, middleware.RequireAnyPermission("manage_documents", "sign_documents", "view_documents"))
+		documents.GET("/:id/download", h.DownloadDocument, middleware.RequireAnyPermission("view_documents", "sign_documents"))
 
 		// Note: Legacy endpoints (ReviewDocument, GetUserReviews)
 		// are still wired via setupUserRoutes for backward compatibility.

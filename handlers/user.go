@@ -4,9 +4,11 @@ import (
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -251,9 +253,16 @@ func (h *UserHandler) CreateUser(c echo.Context) error {
 	}
 
 	var req struct {
-		models.User
-		Password string   `json:"password"`
-		Regions  []string `json:"regions"`
+		Email       string             `json:"email"`
+		Password    string             `json:"password"`
+		AccountType models.AccountType `json:"account_type"`
+		FirstName   string             `json:"first_name"`
+		LastName    string             `json:"last_name"`
+		RoleID      string             `json:"role_id"`
+		RoleName    string             `json:"role_name"`
+		Regions     []string           `json:"regions"`
+		IsActive    *bool              `json:"is_active"`
+		IsVerified  *bool              `json:"is_verified"`
 	}
 
 	if err := c.Bind(&req); err != nil {
@@ -264,9 +273,55 @@ func (h *UserHandler) CreateUser(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Email and Password are required"))
 	}
 
-	if err := h.userService.CreateUser(tenantDB, &req.User, req.Password, req.Regions); err != nil {
+	if strings.TrimSpace(req.RoleID) == "" && strings.TrimSpace(req.RoleName) == "" {
+		return c.JSON(http.StatusBadRequest, response.Error("role_id or role_name is required"))
+	}
+
+	resolvedRoleID := uuid.Nil
+	if strings.TrimSpace(req.RoleID) != "" {
+		parsedRoleID, err := uuid.Parse(req.RoleID)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, response.Error("Invalid role_id format"))
+		}
+
+		var role models.Role
+		if err := tenantDB.Select("id").First(&role, "id = ?", parsedRoleID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return c.JSON(http.StatusBadRequest, response.Error("role_id does not exist"))
+			}
+			return c.JSON(http.StatusInternalServerError, response.Error("Failed to validate role"))
+		}
+
+		resolvedRoleID = parsedRoleID
+	} else {
+		var role models.Role
+		if err := tenantDB.Select("id").Where("LOWER(name) = ?", strings.ToLower(strings.TrimSpace(req.RoleName))).First(&role).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return c.JSON(http.StatusBadRequest, response.Error("role_name does not exist"))
+			}
+			return c.JSON(http.StatusInternalServerError, response.Error("Failed to resolve role_name"))
+		}
+		resolvedRoleID = role.ID
+	}
+
+	user := models.User{
+		Email:       strings.TrimSpace(req.Email),
+		FirstName:   strings.TrimSpace(req.FirstName),
+		LastName:    strings.TrimSpace(req.LastName),
+		RoleID:      resolvedRoleID,
+		AccountType: req.AccountType,
+	}
+
+	if req.IsActive != nil {
+		user.IsActive = *req.IsActive
+	}
+	if req.IsVerified != nil {
+		user.IsVerified = *req.IsVerified
+	}
+
+	if err := h.userService.CreateUser(tenantDB, &user, req.Password, req.Regions); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create user: "+err.Error()))
 	}
 
-	return c.JSON(http.StatusCreated, response.SuccessWithMessage("User created successfully", req.User))
+	return c.JSON(http.StatusCreated, response.SuccessWithMessage("User created successfully", user))
 }

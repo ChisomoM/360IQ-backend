@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/url"
 	"path/filepath"
+	"regexp"
 
 	"strings"
 	"time"
@@ -37,6 +38,35 @@ func NewUploadService(minioClient *minio.Client, cfg *config.Config) *UploadServ
 	}
 }
 
+// sanitizeBucketName makes a best-effort to produce a DNS-compliant S3/MinIO bucket name.
+// It lowercases, replaces underscores with dashes, strips invalid characters and
+// trims leading/trailing dots or dashes. Returns an error if the resulting name
+// is still invalid (length or IP-like).
+func sanitizeBucketName(bucket string) (string, error) {
+	b := strings.TrimSpace(bucket)
+	b = strings.ToLower(b)
+	b = strings.ReplaceAll(b, "_", "-")
+
+	// allow only a-z, 0-9, dot and dash
+	re := regexp.MustCompile(`[^a-z0-9\.-]`)
+	b = re.ReplaceAllString(b, "")
+
+	// trim leading/trailing dots or dashes
+	b = strings.Trim(b, ".-")
+
+	if len(b) < 3 || len(b) > 63 {
+		return "", fmt.Errorf("bucket name %q invalid length", b)
+	}
+
+	// disallow bucket names that look like IPv4 addresses
+	ipRe := regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+$`)
+	if ipRe.MatchString(b) {
+		return "", fmt.Errorf("bucket name %q cannot be an IP address", b)
+	}
+
+	return b, nil
+}
+
 // UploadFile uploads a file to MinIO and returns the relative path/filename
 func (s *UploadService) UploadFile(file multipart.File, header *multipart.FileHeader, bucket, folder string) (string, error) {
 	if s.minioClient == nil {
@@ -48,7 +78,10 @@ func (s *UploadService) UploadFile(file multipart.File, header *multipart.FileHe
 		return "", err
 	}
 
-	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name: replace underscores with hyphens
+	bucketName, err := sanitizeBucketName(bucket)
+	if err != nil {
+		return "", fmt.Errorf("invalid bucket name: %w", err)
+	}
 
 	// Ensure bucket exists
 	exists, err := s.minioClient.BucketExists(context.Background(), bucketName)
@@ -95,7 +128,10 @@ func (s *UploadService) GetFile(bucket, filename string) (*minio.Object, error) 
 		return nil, fmt.Errorf("MinIO client is not initialized")
 	}
 
-	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name
+	bucketName, err := sanitizeBucketName(bucket)
+	if err != nil {
+		return nil, fmt.Errorf("invalid bucket name: %w", err)
+	}
 
 	return s.minioClient.GetObject(
 		context.Background(),
@@ -117,7 +153,11 @@ func (s *UploadService) GetFileURL(bucket, filename string) string {
 		return ""
 	}
 
-	bucketName := strings.ReplaceAll(bucket, "_", "-") // Sanitize bucket name
+	bucketName, err := sanitizeBucketName(bucket)
+	if err != nil {
+		fmt.Printf("⚠️ invalid bucket name when generating presigned URL: %v\n", err)
+		return ""
+	}
 
 	reqParams := make(url.Values)
 	presignedURL, err := s.minioClient.PresignedGetObject(
@@ -195,9 +235,14 @@ func (s *UploadService) CreateThumbnail(file multipart.File, originalFilename, c
 
 	// Upload thumbnail
 	thumbFilename := strings.Replace(originalFilename, ext, "_thumb"+ext, 1)
+	thumbBucket, err := sanitizeBucketName(s.cfg.MinioBucket)
+	if err != nil {
+		return err
+	}
+
 	_, err = s.minioClient.PutObject(
 		context.Background(),
-		s.cfg.MinioBucket,
+		thumbBucket,
 		thumbFilename,
 		&buf,
 		int64(buf.Len()),

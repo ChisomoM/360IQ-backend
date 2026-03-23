@@ -42,10 +42,10 @@ type UserMigration struct {
 	IsActive        bool   `gorm:"default:true;index"`
 	IsVerified      bool   `gorm:"default:false"`
 	AssignedRegions string `gorm:"type:jsonb"`
-	MyReferralCode  string `gorm:"uniqueIndex"`
+	MyReferralCode  string
 	LastLoginAt     *time.Time
 
-	NRC           string `gorm:"uniqueIndex"`
+	NRC           string
 	ContactNumber string `gorm:"index"`
 	School        string
 	District      string `gorm:"index"`
@@ -123,6 +123,13 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 			return fmt.Errorf("failed to create bootstrap Department/User tables for %s: %w", dbType, err)
 		}
 
+		// Drop deprecated legacy unique indexes — NRC and referral codes are not used in UNIDIMS
+		for _, idx := range []string{"idx_users_nrc", "idx_users_my_referral_code"} {
+			if err := db.Exec("DROP INDEX IF EXISTS " + idx).Error; err != nil {
+				logger.Warnf("Could not drop deprecated index %s for %s: %v", idx, dbType, err)
+			}
+		}
+
 		if err := db.AutoMigrate(
 			&models.Document{},
 			&models.DocumentVersion{},
@@ -139,6 +146,10 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 			&models.DocumentCategory{},
 			&models.Payment{},
 			&models.SignatureRequest{},
+			// HR Module
+			&models.StaffProfile{},
+			&models.LeaveRequest{},
+			&models.StaffApplication{},
 		); err != nil {
 			return fmt.Errorf("failed to create remaining tables for %s: %w", dbType, err)
 		}
@@ -178,6 +189,14 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 			`ALTER TABLE users ADD CONSTRAINT fk_users_role FOREIGN KEY (role_id) REFERENCES roles(id)`,
 		); err != nil {
 			return fmt.Errorf("failed to ensure users role FK for %s: %w", dbType, err)
+		}
+
+		// Ensure staff_profiles.user_id is nullable (supports offline/no-account profiles).
+		// DROP NOT NULL is a no-op in PostgreSQL when the column is already nullable.
+		if db.Migrator().HasTable("staff_profiles") {
+			if err := db.Exec(`ALTER TABLE staff_profiles ALTER COLUMN user_id DROP NOT NULL`).Error; err != nil {
+				logger.Warnf("Could not drop NOT NULL on staff_profiles.user_id (may already be nullable): %v", err)
+			}
 		}
 	}
 

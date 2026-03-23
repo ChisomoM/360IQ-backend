@@ -21,8 +21,20 @@ func NewSignatureService(emailService *EmailService) *SignatureService {
 	return &SignatureService{emailService: emailService}
 }
 
+// RequestParams holds all inputs for creating a signature request.
+type RequestParams struct {
+	Message       string
+	ExpiresAt     *time.Time
+	SignOrder     int
+	SignaturePage int
+	SignatureX    float64
+	SignatureY    float64
+	SignatureW    float64
+	SignatureH    float64
+}
+
 // RequestSignature creates a new signature request and notifies the signer by email.
-func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID, signerID uuid.UUID, message string, expiresAt *time.Time, signOrder int) (*models.SignatureRequest, error) {
+func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID, signerID uuid.UUID, params RequestParams) (*models.SignatureRequest, error) {
 	// Validate the document exists
 	var doc models.Document
 	if err := db.First(&doc, "id = ?", documentID).Error; err != nil {
@@ -35,14 +47,28 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 		return nil, errors.New("signer not found")
 	}
 
+	signOrder := params.SignOrder
+	if signOrder < 1 {
+		signOrder = 1
+	}
+	page := params.SignaturePage
+	if page < 1 {
+		page = 1
+	}
+
 	req := models.SignatureRequest{
 		DocumentID:    documentID,
 		SignerID:      signerID,
 		RequestedByID: requesterID,
 		Status:        models.SignatureStatusPending,
-		Message:       message,
-		ExpiresAt:     expiresAt,
+		Message:       params.Message,
+		ExpiresAt:     params.ExpiresAt,
 		SignOrder:     signOrder,
+		SignaturePage: page,
+		SignatureX:    params.SignatureX,
+		SignatureY:    params.SignatureY,
+		SignatureW:    params.SignatureW,
+		SignatureH:    params.SignatureH,
 	}
 
 	if err := db.Create(&req).Error; err != nil {
@@ -55,7 +81,7 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 		body := fmt.Sprintf(
 			"<p>Hello %s,</p><p>You have been asked to sign the document <strong>%s</strong>.</p>"+
 				"<p>%s</p><p>Please log in to UNIDIMS to review and sign.</p>",
-			signer.FirstName, doc.Title, message,
+			signer.FirstName, doc.Title, params.Message,
 		)
 		_ = s.emailService.SendHTMLEmail(signer.Email, subject, body)
 	}()
@@ -63,8 +89,13 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 	return &req, nil
 }
 
+// SignParams carries the ID of the signed PDF version uploaded by the client.
+type SignParams struct {
+	SignedVersionID *uuid.UUID
+}
+
 // Sign records the signer's approval and computes a tamper-evident hash.
-func (s *SignatureService) Sign(db *gorm.DB, requestID, signerID uuid.UUID) (*models.SignatureRequest, error) {
+func (s *SignatureService) Sign(db *gorm.DB, requestID, signerID uuid.UUID, params SignParams) (*models.SignatureRequest, error) {
 	var req models.SignatureRequest
 	if err := db.Preload("Document").First(&req, "id = ?", requestID).Error; err != nil {
 		return nil, errors.New("signature request not found")
@@ -88,11 +119,18 @@ func (s *SignatureService) Sign(db *gorm.DB, requestID, signerID uuid.UUID) (*mo
 	hash := sha256.Sum256([]byte(proofStr))
 	hexHash := fmt.Sprintf("%x", hash)
 
-	if err := db.Model(&req).Updates(map[string]interface{}{
+	// Position fields (page, x, y, w, h) were set by the requester at request-creation time.
+	// The signer only provides the ID of the uploaded signed PDF version.
+	updates := map[string]interface{}{
 		"status":         models.SignatureStatusSigned,
 		"signed_at":      now,
 		"signature_hash": hexHash,
-	}).Error; err != nil {
+	}
+	if params.SignedVersionID != nil {
+		updates["signed_version_id"] = params.SignedVersionID
+	}
+
+	if err := db.Model(&req).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("recording signature: %w", err)
 	}
 
