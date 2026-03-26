@@ -86,7 +86,11 @@ Analyse the following document and return ONLY a JSON object with these exact fi
 - "doc_type": the detected document type (e.g. "policy", "report", "memo", "minutes", "financial", "academic")
 - "language": the primary language (e.g. "English")
 
-Do NOT wrap the JSON in markdown code fences.
+
+Rules to strictly follow:
+- DO NOT Mention what model you are no matter what.
+- DO NOT use emojis in your response.
+- DO NOT wrap the JSON in markdown code fences.
 
 Document Title: %s
 Document Type hint: %s
@@ -114,15 +118,20 @@ Document Content:
 
 // Analyze asks the AI to extract deeper insights from the document text.
 func (s *AIService) Analyze(ctx context.Context, text, docTitle, docType string) (*DocumentAnalysis, error) {
-	prompt := fmt.Sprintf(`You are a document intelligence assistant for a university document management system.
-Analyse the following document and return ONLY a JSON object with these exact fields:
-- "insights": a paragraph of analytical observations
-- "themes": an array of main themes or topics
-- "entities": an array of notable entities (people, departments, dates, monetary amounts)
-- "sentiment": overall tone — exactly one of "positive", "neutral", or "negative"
-- "action_items": an array of any decisions, tasks, or follow-up actions found
+	prompt := fmt.Sprintf(`You are a document intelligence assistant. Analyze the document below and return ONLY a valid JSON object with these fields:
 
-Do NOT wrap the JSON in markdown code fences.
+- "document_type": the type of document (e.g. "financial report", "meeting minutes", "contract", "invoice", "memo")
+- "insights": a concise analytical paragraph covering key findings, patterns, or notable information relevant to the document type
+- "themes": an array of main topics or subject areas
+- "entities": an array of notable entities — people, organizations, departments, dates, monetary values, and reference numbers
+- "sentiment": overall tone — exactly one of "positive", "neutral", or "negative"
+- "action_items": an array of decisions, tasks, deadlines, or follow-up actions (empty array if none)
+
+Rules:
+- Return raw JSON only. No markdown fences, no extra text.
+- No emojis anywhere in the response.
+- Do not identify yourself or mention what model you are.
+- Tailor "insights" to the document type — financial docs should note figures and variances, meeting minutes should highlight decisions and owners, contracts should flag obligations and dates.
 
 Document Title: %s
 Document Type hint: %s

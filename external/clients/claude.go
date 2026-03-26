@@ -23,8 +23,8 @@ type ClaudeClient struct {
 
 func NewClaudeClient(apiKey, model string) *ClaudeClient {
 	// Hardcoded for testing — replace with env var in production
-	if apiKey == "" || apiKey == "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" {
-		apiKey = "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"
+	if apiKey == "" || apiKey == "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" {
+		apiKey = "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"
 	}
 	return &ClaudeClient{
 		apiKey:     apiKey,
@@ -56,7 +56,8 @@ type claudeResponse struct {
 }
 
 func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, error) {
-	log.Printf("[Claude] Sending request to %s (model=%s, apiKeyLen=%d)", claudeEndpoint, c.model, len(c.apiKey))
+	log.Printf("[Claude] Sending request to %s (model=%s, apiKeyLen=%s)", claudeEndpoint, c.model, c.apiKey)
+
 	req := claudeRequest{
 		Model:     c.model,
 		MaxTokens: 4096,
