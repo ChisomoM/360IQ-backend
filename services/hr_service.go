@@ -2,7 +2,6 @@ package services
 
 import (
 	"backend/models"
-	"backend/utils"
 	"encoding/json"
 	"errors"
 	"time"
@@ -200,10 +199,10 @@ func (s *HRService) CancelLeaveRequest(db *gorm.DB, id uuid.UUID, staffID uuid.U
 // GetAnalytics computes HR analytics from live DB data
 func (s *HRService) GetAnalytics(db *gorm.DB) (*models.HRAnalytics, error) {
 	analytics := &models.HRAnalytics{
-		StaffByDepartment:    []models.DeptHeadcount{},
+		StaffByDepartment:     []models.DeptHeadcount{},
 		StaffByEmploymentType: []models.EmploymentTypeSplit{},
-		LeaveByStatus:        []models.LeaveStatusCount{},
-		LeaveByType:          []models.LeaveTypeCount{},
+		LeaveByStatus:         []models.LeaveStatusCount{},
+		LeaveByType:           []models.LeaveTypeCount{},
 	}
 
 	// Total and active staff (from users, not staff_profiles, since not all staff may have profiles yet)
@@ -361,17 +360,6 @@ func (s *HRService) ApproveApplication(
 			return err
 		}
 
-		// 4. Generate unique referral code
-		var referralCode string
-		for {
-			referralCode = utils.GenerateReferralCode()
-			var exists int64
-			tx.Model(&models.User{}).Where("my_referral_code = ?", referralCode).Count(&exists)
-			if exists == 0 {
-				break
-			}
-		}
-
 		// 5. Create User
 		user := &models.User{
 			Email:         app.Email,
@@ -385,8 +373,6 @@ func (s *HRService) ApproveApplication(
 			RoleID:        roleID,
 			IsActive:      true,
 			IsVerified:    true,
-			MyReferralCode: referralCode,
-			AssignedRegions: "[]",
 		}
 		if err := tx.Create(user).Error; err != nil {
 			return err

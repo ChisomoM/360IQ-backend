@@ -12,11 +12,12 @@ func (r *Router) setupTenantRoutes(api *echo.Group, h *handlers.TenantHandler) {
 	tenant := api.Group("/tenant")
 	{
 		tenant.GET("/branding", h.GetBranding) // Publicly available within tenant?
+		tenant.GET("/config", h.GetConfig)       // Get complete config (branding + settings)
 		tenant.PATCH("/branding", h.UpdateBranding, middleware.RequirePermission("system_settings"))
 	}
 
 	// Meta-level provisioning (In a real app, this would be on a separate 'admin' domain
-	// or protected by a SuperAdmin check. For this migration, we'll use a specific permission)
+	// or protected by a AvecAdmin check. For this migration, we'll use a specific permission)
 	tenants := api.Group("/tenants")
 	{
 		tenants.POST("/onboard", h.Onboard, middleware.GlobalOnly())

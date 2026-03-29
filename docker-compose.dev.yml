@@ -41,9 +41,16 @@ services:
       DB_PASSWORD: ${DB_PASSWORD:-Avec@dimsdevdbpassword@01}
       APP_PORT: 8032
       ENV: development
-      # Only meta DB - tenants created dynamically via API
-      TENANT_DB_NAMES: dims_meta
+      
+      # Meta database configuration (primary)
+      META_DB_NAME: dims_meta
       DEFAULT_TENANT_ID: dims_meta
+      
+      # Legacy tenant DB names (optional - for backward compat, tenants auto-discover from meta DB)
+      # TENANT_DB_NAMES: # Commented out; auto-discovery from meta DB enabled
+      
+      # ControlHub SuperAdmin (optional - uses default if not set)
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-ControlHub@123}
       
       # MinIO
       MINIO_URL: http://minio-dev:9000

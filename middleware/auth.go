@@ -58,6 +58,11 @@ func JWTMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			c.Set("role", claims["role"])
 			c.Set("level", claims["level"])
 
+			// Extract tenant_id from JWT if present (for tenant users)
+			if tenantID, ok := claims["tenant_id"].(string); ok && tenantID != "" {
+				c.Set("jwt_tenant_id", tenantID)
+			}
+
 			return next(c)
 		}
 	}

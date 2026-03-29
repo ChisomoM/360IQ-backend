@@ -54,24 +54,13 @@ func (s *PDFService) GenerateMembershipForm(user *models.User) ([]byte, error) {
 	// Employment Details Section
 	pdf.SetFont("Arial", "B", 12)
 	pdf.CellFormat(190, 10, " EMPLOYMENT DETAILS", "0", 1, "L", true, 0, "")
-	pdf.Ln(2)
 
-	drawRow("TS Man Number:", user.TSManNo)
-	drawRow("Employment No:", user.EmploymentNo)
-	drawRow("Salary Scale:", user.SalaryScale)
-	drawRow("School/Station:", user.School)
-	drawRow("Pay Point:", user.PayPoint)
-	drawRow("Pay Point District:", user.PayPointDistrict)
 	pdf.Ln(5)
 
 	// Registration Details
 	pdf.SetFont("Arial", "B", 12)
 	pdf.CellFormat(190, 10, " REGISTRATION DETAILS", "0", 1, "L", true, 0, "")
-	pdf.Ln(2)
 
-	drawRow("Application Date:", user.ApplicationDate.Format("02 Jan 2006"))
-	drawRow("Referral Code Used:", user.MyReferralCode) // This is THEIR code, but we can show it
-	drawRow("Reason for Joining:", user.ReasonForJoining)
 	pdf.Ln(15)
 
 	// Footer / Verification

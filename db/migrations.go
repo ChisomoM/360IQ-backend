@@ -39,30 +39,18 @@ type UserMigration struct {
 	DepartmentID *uuid.UUID `gorm:"type:uuid;index"`
 	Position     string
 
-	IsActive        bool   `gorm:"default:true;index"`
-	IsVerified      bool   `gorm:"default:false"`
-	AssignedRegions string `gorm:"type:jsonb"`
-	MyReferralCode  string
-	LastLoginAt     *time.Time
+	IsActive    bool `gorm:"default:true;index"`
+	IsVerified  bool `gorm:"default:false"`
+	LastLoginAt *time.Time
 
 	NRC           string
 	ContactNumber string `gorm:"index"`
-	School        string
-	District      string `gorm:"index"`
-	Province      string
-	POBox         string
-	Gender        string    `gorm:"index"`
-	DateOfBirth   time.Time `gorm:"index"`
 
-	TSManNo          string `gorm:"index"`
-	EmploymentNo     string
-	SalaryScale      string
-	PreviousUnion    string
-	PayPoint         string
-	PayPointDistrict string
+	District string `gorm:"index"`
+	Province string
 
-	ApplicationDate  time.Time
-	ReasonForJoining string
+	Gender      string    `gorm:"index"`
+	DateOfBirth time.Time `gorm:"index"`
 
 	NRCFront           string
 	NRCBack            string
@@ -106,7 +94,7 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 	if dbType == "meta" {
 		err := db.AutoMigrate(
 			&models.Tenant{},
-			&models.SuperAdmin{},
+			&models.AvecAdmin{},
 		)
 		if err != nil {
 			return fmt.Errorf("non-destructive migration failed for %s: %w", dbType, err)
@@ -137,10 +125,6 @@ func MigrateDB(db *gorm.DB, dbType string, logger *zap.SugaredLogger) error {
 			&models.DocumentWorkflow{},
 			&models.WorkflowStep{},
 			&models.AuditLog{},
-			&models.Partnership{},
-			&models.TeacherSubscription{},
-			&models.Blog{},
-			&models.Referral{},
 			&models.ApprovalRequest{},
 			&models.DocumentReview{},
 			&models.DocumentCategory{},

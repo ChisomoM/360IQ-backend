@@ -4,13 +4,14 @@ services:
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: Probase@06
-      POSTGRES_DB: uni_meta
+      POSTGRES_DB: dims_meta
     ports:
       - "5433:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-meta.sql:/docker-entrypoint-initdb.d/01-init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d dims_meta"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -26,10 +27,12 @@ services:
       DB_PASSWORD: Probase@06
       APP_PORT: 8033
       ENV: development
-      TENANT_DB_NAMES: uni_meta,unilus_meta
+      META_DB_NAME: dims_meta
+      DEFAULT_TENANT_ID: dims_meta
     depends_on:
       postgres:
         condition: service_healthy
+
 
   minio:
     image: minio/minio

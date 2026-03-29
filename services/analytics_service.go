@@ -190,7 +190,6 @@ func (s *AnalyticsService) GetMembershipStats(db *gorm.DB, actor *models.User) (
 
 	// Base User Query
 	userQuery := db.Model(&models.User{})
-	userQuery = ApplyRegionalFilter(userQuery, actor)
 
 	// 1. Total & Status Counts
 	userQuery.Count(&stats.TotalUsers)
@@ -282,76 +281,6 @@ func (s *AnalyticsService) GetMembershipStats(db *gorm.DB, actor *models.User) (
 	}
 
 	return &stats, nil
-}
-
-// GetRegionalAnalytics returns member and application stats per district
-func (s *AnalyticsService) GetRegionalAnalytics(db *gorm.DB, actor *models.User) ([]models.DistrictStats, error) {
-	var results []models.DistrictStats
-
-	// 1. Get User stats per district
-	var userStats []struct {
-		District      string
-		TotalMembers  int64
-		ActiveMembers int64
-	}
-
-	userQuery := db.Model(&models.User{})
-	userQuery = ApplyRegionalFilter(userQuery, actor)
-
-	err := userQuery.Select("district, count(*) as total_members, sum(case when is_active = true then 1 else 0 end) as active_members").
-		Group("district").
-		Scan(&userStats).Error
-	if err != nil {
-		return nil, err
-	}
-
-	// 2. Get Application stats per district
-	var appStats []struct {
-		District            string
-		PendingApplications int64
-	}
-
-	appQuery := db.Model(&models.JoinApplication{}).Where("status = ?", "pending")
-	appQuery = ApplyRegionalFilter(appQuery, actor)
-
-	err = appQuery.Select("district, count(*) as pending_applications").
-		Group("district").
-		Scan(&appStats).Error
-	if err != nil {
-		return nil, err
-	}
-
-	// 3. Merge results
-	statsMap := make(map[string]models.DistrictStats)
-
-	for _, us := range userStats {
-		if us.District == "" {
-			continue
-		}
-		statsMap[us.District] = models.DistrictStats{
-			District:      us.District,
-			TotalMembers:  us.TotalMembers,
-			ActiveMembers: us.ActiveMembers,
-		}
-	}
-
-	for _, as := range appStats {
-		if as.District == "" {
-			continue
-		}
-		s, exists := statsMap[as.District]
-		if !exists {
-			s = models.DistrictStats{District: as.District}
-		}
-		s.PendingApplications = as.PendingApplications
-		statsMap[as.District] = s
-	}
-
-	for _, s := range statsMap {
-		results = append(results, s)
-	}
-
-	return results, nil
 }
 
 // ===== Legacy Methods =====

@@ -28,18 +28,12 @@ func NewRouter(e *echo.Echo, cfg *config.Config, logger *zap.SugaredLogger) *Rou
 func (r *Router) Setup(
 	authHandler *handlers.AuthHandler,
 	userHandler *handlers.UserHandler,
-	// DEPRECATED (UnionNexus): partnershipHandler is no longer routed.
-	partnershipHandler *handlers.PartnershipHandler,
-	// DEPRECATED (UnionNexus): referralHandler is no longer routed.
-	referralHandler *handlers.ReferralHandler,
 	documentHandler *handlers.DocumentHandler,
 	approvalHandler *handlers.ApprovalHandler,
 	roleHandler *handlers.RoleHandler,
 	analyticsHandler *handlers.AnalyticsHandler,
 	tenantHandler *handlers.TenantHandler,
 	auditHandler *handlers.AuditHandler,
-	// DEPRECATED (UnionNexus): blogHandler is no longer routed.
-	blogHandler *handlers.BlogHandler,
 	// DEPRECATED (UnionNexus): paymentHandler is no longer routed (read-only data only).
 	paymentHandler *handlers.PaymentHandler,
 	deptHandler *handlers.DepartmentHandler,
@@ -85,8 +79,6 @@ func (r *Router) Setup(
 	api.Use(internalMiddleware.AuditMiddleware(r.Logger))
 
 	r.setupUserRoutes(api, userHandler, authHandler, documentHandler)
-	// DEPRECATED (UnionNexus): r.setupPartnershipRoutes(api, partnershipHandler)
-	// DEPRECATED (UnionNexus): r.setupReferralRoutes(api, referralHandler)
 	r.setupApprovalRoutes(api, approvalHandler)
 	// Applications
 	// DEPRECATED (UnionNexus blog): publicV1 := r.Echo.Group("/api/v1")
@@ -94,14 +86,15 @@ func (r *Router) Setup(
 	r.setupAnalyticsRoutes(api, analyticsHandler)
 	r.setupTenantRoutes(api, tenantHandler)
 	r.setupAuditRoutes(api, auditHandler)
-	// DEPRECATED (UnionNexus): r.setupBlogRoutes(api, publicV1, blogHandler)
-	// DEPRECATED (UnionNexus): r.setupPaymentRoutes(api, paymentHandler)
 	r.setupDocumentRoutes(api, documentHandler)
 	r.setupDepartmentRoutes(api, deptHandler)
 	r.setupWorkflowRoutes(api, wfHandler)
 	r.setupAIRoutes(api, aiHandler)
 	r.setupSignatureRoutes(api, signatureHandler)
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
+
+	// ControlHub Routes — Separate from tenant routing, managed globally
+	r.setupControlHubRoutes(r.Echo, tenantHandler)
 }
 
 func (r *Router) setupPaymentRoutes(g *echo.Group, h *handlers.PaymentHandler) {

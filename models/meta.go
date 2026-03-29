@@ -27,12 +27,13 @@ type Tenant struct {
 	Name     string `json:"name" gorm:"uniqueIndex;not null"`
 	DBName   string `json:"db_name" gorm:"uniqueIndex;not null"`
 	Status   string `json:"status" gorm:"index;default:'active'"` // active, inactive
+	Type     string `json:"type" gorm:"default:'company';index"`  // parastetal, company, higher-education
 	Config   string `json:"config" gorm:"type:jsonb"`             // JSON config for tenant
 	Features string `json:"features" gorm:"type:jsonb"`           // JSON features flags
 }
 
-// SuperAdmin represents a super admin user
-type SuperAdmin struct {
+// AvecAdmin represents a super admin user
+type AvecAdmin struct {
 	BaseModel
 	Email        string `json:"email" gorm:"unique;not null"`
 	PasswordHash string `json:"-" gorm:"not null"`

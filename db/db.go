@@ -39,7 +39,7 @@ func Initialize(cfg *config.Config, logger *zap.SugaredLogger) error {
 		}
 		logger.Info("Connected to meta database")
 
-		// Connect to tenant DBs
+		// Connect to legacy TENANT_DB_NAMES if provided (backward compat)
 		for _, name := range cfg.TenantDBNames {
 			if name == "meta" {
 				continue // Already connected
@@ -55,7 +55,38 @@ func Initialize(cfg *config.Config, logger *zap.SugaredLogger) error {
 				return
 			}
 			instance.tenantDBs[name] = db
-			logger.Infof("Connected to tenant database: %s", name)
+			logger.Infof("Connected to tenant database: %s (legacy)", name)
+		}
+
+		// Auto-discover tenants from meta DB
+		var tenants []struct {
+			DBName string
+		}
+		if queryErr := instance.metaDB.Table("tenants").
+			Where("status = ?", "active").
+			Select("db_name").
+			Scan(&tenants).Error; queryErr != nil {
+			logger.Warnf("Failed to query active tenants from meta DB: %v", queryErr)
+			// Don't fail entirely; system can boot without tenant DBs
+		} else {
+			// Connect to each auto-discovered tenant
+			for _, tenant := range tenants {
+				// Skip if already connected via legacy TENANT_DB_NAMES
+				if instance.tenantDBs[tenant.DBName] != nil {
+					logger.Debugf("Tenant %s already registered", tenant.DBName)
+					continue
+				}
+
+				dsn := buildDSN(cfg, tenant.DBName)
+				db, connErr := connectDB(dsn, logger)
+				if connErr != nil {
+					logger.Errorf("Failed to connect to auto-discovered tenant DB %s: %v", tenant.DBName, connErr)
+					// Don't fail; other tenants should still work
+					continue
+				}
+				instance.tenantDBs[tenant.DBName] = db
+				logger.Infof("Auto-registered tenant DB: %s", tenant.DBName)
+			}
 		}
 	})
 	return err
@@ -107,6 +138,16 @@ func Close() error {
 		}
 	}
 	return nil
+}
+
+// buildDSN builds a PostgreSQL DSN for a given database name
+func buildDSN(cfg *config.Config, dbName string) string {
+	sslMode := "disable"
+	if cfg.Env == "production" {
+		sslMode = "require"
+	}
+	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
+		cfg.DBUsername, cfg.DBPassword, cfg.DBHost, cfg.DBPort, dbName, sslMode)
 }
 
 // connectDB establishes a connection to a PostgreSQL database

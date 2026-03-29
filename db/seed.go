@@ -5,11 +5,14 @@ import (
 	config "backend/pkg"
 
 	// "fmt"
+	"os"
 	"strings"
+
 	// "time"
 
 	// "github.com/google/uuid"
 	"go.uber.org/zap"
+	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
 
@@ -40,31 +43,74 @@ func seedMetaDB(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) erro
 	db.Model(&models.Tenant{}).Count(&count)
 	if count > 0 {
 		logger.Info("Meta DB already seeded, skipping.")
+	} else {
+		// Example: Seed initial tenant
+		namePrefix := strings.ToUpper(strings.Split(cfg.DefaultTenantID, "-")[0])
+		var tenant models.Tenant
+		err := db.Where("name = ?", namePrefix).First(&tenant).Error
+		if err != nil {
+			if gorm.ErrRecordNotFound == err {
+				tenant = models.Tenant{
+					Name:     namePrefix,
+					DBName:   cfg.DefaultTenantID,
+					Status:   "active",
+					Type:     "professional",
+					Config:   "{}",
+					Features: "{}",
+				}
+				if err := db.Create(&tenant).Error; err != nil {
+					logger.Errorf("Failed to seed tenant: %v", err)
+					return err
+				}
+			} else {
+				return err
+			}
+		}
+		logger.Info("Seeded meta DB with default tenant")
+	}
+
+	// Seed default AvecAdmin
+	if err := seedAvecAdmin(db, logger); err != nil {
+		logger.Errorf("Failed to seed AvecAdmin: %v", err)
+		return err
+	}
+
+	return nil
+}
+
+// seedAvecAdmin seeds the default AvecAdmin user in meta DB
+func seedAvecAdmin(db *gorm.DB, logger *zap.SugaredLogger) error {
+	var count int64
+	db.Model(&models.AvecAdmin{}).Count(&count)
+	if count > 0 {
+		logger.Info("AvecAdmin already seeded, skipping.")
 		return nil
 	}
 
-	// Example: Seed initial tenant
-	namePrefix := strings.ToUpper(strings.Split(cfg.DefaultTenantID, "-")[0])
-	var tenant models.Tenant
-	err := db.Where("name = ?", namePrefix).First(&tenant).Error
-	if err != nil {
-		if gorm.ErrRecordNotFound == err {
-			tenant = models.Tenant{
-				Name:     namePrefix,
-				DBName:   cfg.DefaultTenantID,
-				Status:   "active",
-				Config:   "{}",
-				Features: "{}",
-			}
-			if err := db.Create(&tenant).Error; err != nil {
-				logger.Errorf("Failed to seed tenant: %v", err)
-				return err
-			}
-		} else {
-			return err
-		}
+	// Get password from env or use default
+	password := os.Getenv("SUPER_ADMIN_PASSWORD")
+	if password == "" {
+		password = "ControlHub@123"
 	}
-	logger.Info("Seeded meta DB")
+
+	// Hash password
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	if err != nil {
+		logger.Errorf("Failed to hash AvecAdmin password: %v", err)
+		return err
+	}
+
+	sa := models.AvecAdmin{
+		Email:        "controlhub@avec.local",
+		PasswordHash: string(hash),
+	}
+
+	if err := db.Create(&sa).Error; err != nil {
+		logger.Errorf("Failed to create AvecAdmin: %v", err)
+		return err
+	}
+
+	logger.Info("Seeded default AvecAdmin")
 	return nil
 }
 
@@ -192,8 +238,8 @@ func SeedTenantDB(db *gorm.DB, name string, cfg *config.Config, logger *zap.Suga
 	}
 
 	// Update Super Admin Permissions
-	superAdminRole := roleMap["super_admin"]
-	db.Model(&superAdminRole).Association("Permissions").Replace(seededPermissions)
+	AvecAdminRole := roleMap["super_admin"]
+	db.Model(&AvecAdminRole).Association("Permissions").Replace(seededPermissions)
 
 	// Assign HR permissions to the HR Officer role
 	var hrPerms []models.Permission
@@ -230,14 +276,13 @@ func SeedTenantDB(db *gorm.DB, name string, cfg *config.Config, logger *zap.Suga
 	if err != nil {
 		if gorm.ErrRecordNotFound == err {
 			user = models.User{
-				Email:           "admin@unidims.com",
-				PasswordHash:    "$2a$12$RGSxmjwMm0HfK1asIHHxYO0uPQHw60h7R8.cTg/eSjhZ/r.oFuk86", // "password"
-				RoleID:          superAdminRole.ID,
-				IsActive:        true,
-				IsVerified:      true,
-				FirstName:       "System",
-				LastName:        "Admin",
-				AssignedRegions: "[]",
+				Email:        "admin@unidims.com",
+				PasswordHash: "$2a$12$RGSxmjwMm0HfK1asIHHxYO0uPQHw60h7R8.cTg/eSjhZ/r.oFuk86", // "password"
+				RoleID:       AvecAdminRole.ID,
+				IsActive:     true,
+				IsVerified:   true,
+				FirstName:    "System",
+				LastName:     "Admin",
 			}
 			if err := db.Create(&user).Error; err != nil {
 				logger.Errorf("Failed to seed user: %v", err)
@@ -250,7 +295,7 @@ func SeedTenantDB(db *gorm.DB, name string, cfg *config.Config, logger *zap.Suga
 
 	// Ensure existing admin user has the correct role and is active/verified
 	db.Model(&user).Updates(map[string]interface{}{
-		"role_id":       superAdminRole.ID,
+		"role_id":       AvecAdminRole.ID,
 		"is_active":     true,
 		"is_verified":   true,
 		"password_hash": "$2a$12$RGSxmjwMm0HfK1asIHHxYO0uPQHw60h7R8.cTg/eSjhZ/r.oFuk86", // "password"

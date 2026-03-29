@@ -39,7 +39,10 @@ func (h *AuthHandler) Login(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Database connection error"})
 	}
 
-	resp, err := h.authService.Login(tenantDB, req)
+	// Get Tenant ID from context
+	tenantID := c.Get("tenantID").(string)
+
+	resp, err := h.authService.Login(tenantDB, req, tenantID)
 	if err != nil {
 		h.logger.Warnf("[AuthHandler] Login failed for %s: %v", req.Identifier, err)
 		return c.JSON(http.StatusUnauthorized, response.Error(err.Error()))

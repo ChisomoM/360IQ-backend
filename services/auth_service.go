@@ -43,7 +43,7 @@ type LoginResponse struct {
 }
 
 // Login authenticates a user by email or phone
-func (s *AuthService) Login(db *gorm.DB, req LoginRequest) (*LoginResponse, error) {
+func (s *AuthService) Login(db *gorm.DB, req LoginRequest, tenantID string) (*LoginResponse, error) {
 	var user models.User
 
 	// Find user by Email
@@ -74,7 +74,7 @@ func (s *AuthService) Login(db *gorm.DB, req LoginRequest) (*LoginResponse, erro
 	s.logger.Infof("[AuthService] Login successful for user: %s", user.Email)
 
 	// Generate Token
-	token, err := s.generateJWT(&user)
+	token, err := s.generateJWT(&user, tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -85,13 +85,14 @@ func (s *AuthService) Login(db *gorm.DB, req LoginRequest) (*LoginResponse, erro
 	}, nil
 }
 
-func (s *AuthService) generateJWT(user *models.User) (string, error) {
+func (s *AuthService) generateJWT(user *models.User, tenantID string) (string, error) {
 	claims := jwt.MapClaims{
-		"sub":   user.ID.String(),
-		"email": user.Email,
-		"role":  user.Role.Name,
-		"level": user.Role.Level,
-		"exp":   time.Now().Add(time.Hour * 24 * 7).Unix(), // 7 days
+		"sub":       user.ID.String(),
+		"email":     user.Email,
+		"role":      user.Role.Name,
+		"level":     user.Role.Level,
+		"tenant_id": tenantID,                                  // ✅ Added tenant_id
+		"exp":       time.Now().Add(time.Hour * 24 * 7).Unix(), // 7 days
 	}
 
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)

@@ -93,13 +93,11 @@ func main() {
 	approvalService := services.NewApprovalService()
 	userService := services.NewUserService(approvalService)
 	// appService := services.NewApplicationService(emailService, approvalService)
-	partnershipService := services.NewPartnershipService(approvalService)
-	referralService := services.NewReferralService()
+
 	authService := services.NewAuthService(cfg, emailService, uploadService, approvalService, sugar)
 	authHandler := handlers.NewAuthHandler(authService, userService, sugar)
 	userHandler := handlers.NewUserHandler(userService, pdfService)
-	partnershipHandler := handlers.NewPartnershipHandler(partnershipService)
-	referralHandler := handlers.NewReferralHandler(referralService)
+
 	documentHandler := handlers.NewDocumentHandler(documentService, uploadService)
 	deptService := services.NewDepartmentService()
 	deptHandler := handlers.NewDepartmentHandler(deptService)
@@ -118,12 +116,10 @@ func main() {
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
 
 	tenantService := services.NewTenantService(cfg, sugar)
-	tenantHandler := handlers.NewTenantHandler(tenantService)
+	AvecAdminService := services.NewAvecAdminService(cfg, sugar)
+	tenantHandler := handlers.NewTenantHandler(tenantService, AvecAdminService)
 
 	auditHandler := handlers.NewAuditHandler()
-
-	blogService := services.NewBlogService()
-	blogHandler := handlers.NewBlogHandler(blogService)
 
 	// AI Stack — Claude is primary, Gemini is automatic fallback.
 	// Keys are hardcoded in the client constructors for testing; env vars override them.
@@ -171,7 +167,7 @@ func main() {
 
 	// Initialize Router
 	router := routes.NewRouter(e, cfg, sugar)
-	router.Setup(authHandler, userHandler, partnershipHandler, referralHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, blogHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler, hrHandler)
+	router.Setup(authHandler, userHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler, hrHandler)
 
 	// Graceful shutdown
 	go func() {

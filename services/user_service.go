@@ -2,8 +2,6 @@ package services
 
 import (
 	"backend/models"
-	"backend/utils"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -106,7 +104,6 @@ func (s *UserService) ListUsers(db *gorm.DB, actor *models.User, filters map[str
 	var total int64
 
 	query := db.Model(&models.User{}).Preload("Role")
-	query = ApplyRegionalFilter(query, actor)
 
 	// Apply other filters
 	if status, ok := filters["status"].(string); ok && status != "" {
@@ -155,24 +152,6 @@ func (s *UserService) CreateUser(db *gorm.DB, user *models.User, password string
 		return err
 	}
 	user.PasswordHash = string(hashedPassword)
-
-	// Generate Referral Code
-	for {
-		user.MyReferralCode = utils.GenerateReferralCode()
-		var exists int64
-		db.Model(&models.User{}).Where("my_referral_code = ?", user.MyReferralCode).Count(&exists)
-		if exists == 0 {
-			break
-		}
-	}
-
-	// Handle Regions
-	if len(regions) > 0 {
-		regionJSON, _ := json.Marshal(regions)
-		user.AssignedRegions = string(regionJSON)
-	} else {
-		user.AssignedRegions = "[]"
-	}
 
 	user.IsActive = true
 	user.IsVerified = true

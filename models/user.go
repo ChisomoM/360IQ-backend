@@ -51,7 +51,7 @@ type User struct {
 	StaffNumber  string      `json:"staff_number" gorm:"index"`            // University staff ID
 	DepartmentID *uuid.UUID  `json:"department_id" gorm:"type:uuid;index"` // Foreign key to Department
 	Department   *Department `json:"department,omitempty" gorm:"foreignKey:DepartmentID;constraint:OnDelete:SET NULL"`
-	Position     string      `json:"position"` // e.g., "Registrar", "HR Officer", "Dean", "Lecturer"
+	Position     string      `json:"position"`
 
 	IsActive    bool       `json:"is_active" gorm:"default:true;index"`
 	IsVerified  bool       `json:"is_verified" gorm:"default:false"`
@@ -61,37 +61,12 @@ type User struct {
 	ContactNumber string `json:"contact_number" gorm:"index"`
 
 	// ---------------------------------------------------------------
-	// DEPRECATED — Legacy fields from the UnionNexus teacher-union
-	// system. These are no longer used in UNIDIMS and should be
-	// removed in a future migration once confirmed safe to drop.
-	// ---------------------------------------------------------------
+	NRC         string    `json:"nrc"`             
+	District    string    `json:"district" gorm:"index"`      
+	Province    string    `json:"province"`                   
+	Gender      string    `json:"gender" gorm:"index"`        
+	DateOfBirth time.Time `json:"date_of_birth" gorm:"index"`
 
-	// Union regional-governance fields
-	AssignedRegions string `json:"assigned_regions" gorm:"type:jsonb"`  // Deprecated: replaced by DepartmentID
-	MyReferralCode  string `json:"my_referral_code"` // Deprecated: referral system removed
-
-	// Union member identity / demographics
-	NRC         string    `json:"nrc"`             // Deprecated: NRC not relevant for university staff DMS
-	School      string    `json:"school"`                    // Deprecated: teacher's school assignment
-	District    string    `json:"district" gorm:"index"`      // Deprecated: union regional hierarchy
-	Province    string    `json:"province"`                   // Deprecated: union regional hierarchy
-	POBox       string    `json:"po_box"`                     // Deprecated: union postal field
-	Gender      string    `json:"gender" gorm:"index"`        // Deprecated: union member demographics
-	DateOfBirth time.Time `json:"date_of_birth" gorm:"index"` // Deprecated: union member demographics
-
-	// Union employment details
-	TSManNo          string `json:"ts_man_no" gorm:"index"` // Deprecated: Teacher Service Management Number
-	EmploymentNo     string `json:"employment_no"`          // Deprecated: union employment number
-	SalaryScale      string `json:"salary_scale"`           // Deprecated: teacher salary scale
-	PayPoint         string `json:"pay_point"`              // Deprecated: teacher pay point
-	PayPointDistrict string `json:"pay_point_district"`     // Deprecated: teacher pay point district
-
-	// Union join-application fields
-	ApplicationDate  time.Time `json:"application_date"`   // Deprecated: union membership application date
-	ReasonForJoining string    `json:"reason_for_joining"` // Deprecated: union join reason
-
-	// Union document uploads (NRC scans, signature)
-	NRCFront           string `json:"nrc_front"`           // Deprecated: NRC document scan
-	NRCBack            string `json:"nrc_back"`            // Deprecated: NRC document scan
-	ApplicantSignature string `json:"applicant_signature"` // Deprecated: union join form signature
+	NRCFront           string `json:"nrc_front"`  
+	NRCBack            string `json:"nrc_back"`           
 }

@@ -11,9 +11,10 @@ import (
 
 // Config holds all configuration for the application
 type Config struct {
-	MetaDBURL       string
-	TenantDBNames   []string
-	TenantDBURLs    map[string]string
+	MetaDBName      string            // Meta database name (e.g., "dims_meta")
+	MetaDBURL       string            // Meta database full URL
+	TenantDBNames   []string          // Legacy: Optional list of tenant DB names for backward compat
+	TenantDBURLs    map[string]string // Legacy: Optional map of tenant DB URLs
 	Port            string
 	Env             string
 	DefaultTenantID string
@@ -46,6 +47,9 @@ type Config struct {
 	OpenAIApiKey string
 	GeminiApiKey string
 	ClaudeApiKey string
+
+	// AvecAdmin Configuration
+	AvecAdminPassword string // Optional: override default AvecAdmin password
 }
 
 // Load reads configuration from environment variables
@@ -69,19 +73,6 @@ func Load() (*Config, error) {
 	}
 	password := getEnv("DB_PASSWORD") // Allow empty for local dev
 
-	// Load tenant DB names
-	tenantDBNamesStr := getEnv("TENANT_DB_NAMES")
-	if tenantDBNamesStr == "" {
-		return nil, fmt.Errorf("TENANT_DB_NAMES is required")
-	}
-	tenantDBNames := strings.Split(tenantDBNamesStr, ",")
-	for i, name := range tenantDBNames {
-		tenantDBNames[i] = strings.TrimSpace(name)
-	}
-
-	// Build DB URLs
-	tenantDBURLs := make(map[string]string)
-
 	// Determine SSL mode based on environment
 	sslMode := "disable"
 	env := getEnv("ENV")
@@ -89,14 +80,38 @@ func Load() (*Config, error) {
 		sslMode = "require"
 	}
 
-	for _, name := range tenantDBNames {
-		dbNameEnv := "DB_DATABASE_" + strings.ToUpper(strings.ReplaceAll(name, "_", ""))
-		dbName := getEnv(dbNameEnv)
-		if dbName == "" {
-			dbName = name // Use name if not specified
+	// Load META_DB_NAME and build meta DB URL
+	metaDBName := getEnv("META_DB_NAME")
+	if metaDBName == "" {
+		metaDBName = "dims_meta" // Default to dims_meta
+	}
+	metaDBURL := fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s", username, password, host, port, metaDBName, sslMode)
+
+	// Load TENANT_DB_NAMES (now optional for backward compat)
+	// If provided, use it; otherwise, auto-discovery from meta DB happens at db.Initialize()
+	tenantDBNamesStr := getEnv("TENANT_DB_NAMES")
+	var tenantDBNames []string
+	var tenantDBURLs map[string]string
+
+	if tenantDBNamesStr != "" {
+		// Legacy: if provided, build URLs
+		tenantDBNames = strings.Split(tenantDBNamesStr, ",")
+		for i, name := range tenantDBNames {
+			tenantDBNames[i] = strings.TrimSpace(name)
 		}
-		url := fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s", username, password, host, port, dbName, sslMode)
-		tenantDBURLs[name] = url
+		tenantDBURLs = make(map[string]string)
+		for _, name := range tenantDBNames {
+			dbNameEnv := "DB_DATABASE_" + strings.ToUpper(strings.ReplaceAll(name, "_", ""))
+			dbName := getEnv(dbNameEnv)
+			if dbName == "" {
+				dbName = name // Use name if not specified
+			}
+			url := fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s", username, password, host, port, dbName, sslMode)
+			tenantDBURLs[name] = url
+		}
+	} else {
+		// New: empty list; auto-discovery from meta DB
+		tenantDBURLs = make(map[string]string)
 	}
 
 	appPort := getEnv("APP_PORT")
@@ -111,11 +126,12 @@ func Load() (*Config, error) {
 	// Default Tenant for Seeding
 	defaultTenantID := getEnv("DEFAULT_TENANT_ID")
 	if defaultTenantID == "" {
-		defaultTenantID = "unilus_meta" // Fallback if not set, but better to be explicit in .env
+		defaultTenantID = metaDBName // Use meta DB name as default
 	}
 
 	config := &Config{
-		MetaDBURL:       tenantDBURLs[tenantDBNames[0]], // Use first tenant as meta DB
+		MetaDBName:      metaDBName,
+		MetaDBURL:       metaDBURL,
 		TenantDBNames:   tenantDBNames,
 		TenantDBURLs:    tenantDBURLs,
 		Port:            appPort,
@@ -145,11 +161,12 @@ func Load() (*Config, error) {
 		JWTSecret: getEnv("JWT_SECRET"),
 
 		// AI
-		AIProvider:   getEnv("AI_PROVIDER"),
-		AIModel:      getEnv("AI_MODEL"),
-		OpenAIApiKey: getEnv("OPENAI_API_KEY"),
-		GeminiApiKey: getEnv("GEMINI_API_KEY"),
-		ClaudeApiKey: getEnv("CLAUDE_API_KEY"),
+		AIProvider:     getEnv("AI_PROVIDER"),
+		AIModel:        getEnv("AI_MODEL"),
+		OpenAIApiKey:   getEnv("OPENAI_API_KEY"),
+		GeminiApiKey:   getEnv("GEMINI_API_KEY"),
+		ClaudeApiKey:   getEnv("CLAUDE_API_KEY"),
+		AvecAdminPassword: getEnv("SUPER_ADMIN_PASSWORD"),
 	}
 
 	return config, nil
@@ -160,12 +177,13 @@ func (c *Config) Validate() error {
 	if c.MetaDBURL == "" {
 		return fmt.Errorf("META_DB_URL is required")
 	}
-	if len(c.TenantDBNames) == 0 {
-		return fmt.Errorf("TENANT_DB_NAMES is required")
-	}
-	for _, name := range c.TenantDBNames {
-		if c.TenantDBURLs[name] == "" {
-			return fmt.Errorf("DB URL for %s is required", name)
+	// TENANT_DB_NAMES is now optional; tenants can be auto-discovered from meta DB
+	// If provided for backward compat, validate those URLs exist
+	if len(c.TenantDBNames) > 0 {
+		for _, name := range c.TenantDBNames {
+			if c.TenantDBURLs[name] == "" {
+				return fmt.Errorf("DB URL for %s is required", name)
+			}
 		}
 	}
 	return nil
