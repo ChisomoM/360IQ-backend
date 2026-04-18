@@ -3,7 +3,6 @@ package services
 import (
 	"backend/models"
 	"errors"
-	"fmt"
 
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
@@ -11,19 +10,16 @@ import (
 )
 
 type UserService struct {
-	approvalService *ApprovalService
 }
 
-func NewUserService(approvalService *ApprovalService) *UserService {
-	return &UserService{
-		approvalService: approvalService,
-	}
+func NewUserService() *UserService {
+	return &UserService{}
 }
 
 // GetUserByID fetches a user with relations by ID
 func (s *UserService) GetUserByID(db *gorm.DB, userID uuid.UUID) (*models.User, error) {
 	var user models.User
-	if err := db.Preload("Role.Permissions").First(&user, userID).Error; err != nil {
+	if err := db.Model(&models.User{}).Preload("Role.Permissions").First(&user, userID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("user not found")
 		}
@@ -77,33 +73,12 @@ func (s *UserService) BulkUpdateStatus(db *gorm.DB, userIDs []uuid.UUID, isActiv
 	return nil
 }
 
-// AssignRegions creates an approval request for updating regions
-func (s *UserService) AssignRegions(db *gorm.DB, userID uuid.UUID, regions []string, requesterID uuid.UUID) error {
-	// Create Approval Request
-	approval := models.ApprovalRequest{
-		Type:         "REGION_ASSIGNMENT",
-		Status:       "pending",
-		ResourceType: "users",
-		ResourceID:   userID,
-		ApproverRole: "admin",
-		Priority:     "medium",
-		RequesterID:  requesterID,
-		Comments:     fmt.Sprintf("Requested regions: %v", regions),
-	}
-
-	// Note: In a real app, we might store the "Pending Regions" somewhere
-	// or serialize them into the ApprovalRequest.Comments or Metadata.
-	// For now, we'll use the comments for visibility.
-
-	return s.approvalService.CreateRequest(db, &approval)
-}
-
 // ListUsers returns users filtered by regional scope of the actor
 func (s *UserService) ListUsers(db *gorm.DB, actor *models.User, filters map[string]interface{}, offset, limit int) ([]models.User, int64, error) {
 	var users []models.User
 	var total int64
 
-	query := db.Model(&models.User{}).Preload("Role")
+	query := db.Model(&models.User{})
 
 	// Apply other filters
 	if status, ok := filters["status"].(string); ok && status != "" {
@@ -128,33 +103,13 @@ func (s *UserService) ListUsers(db *gorm.DB, actor *models.User, filters map[str
 }
 
 // CreateUser creates a new user directly (Admin function)
-func (s *UserService) CreateUser(db *gorm.DB, user *models.User, password string, regions []string) error {
-	if user.RoleID == uuid.Nil {
-		return errors.New("role_id is required")
-	}
-
-	var roleCount int64
-	db.Model(&models.Role{}).Where("id = ?", user.RoleID).Count(&roleCount)
-	if roleCount == 0 {
-		return errors.New("invalid role_id: role does not exist")
-	}
-
-	// Check if user already exists
-	var count int64
-	db.Model(&models.User{}).Where("email = ?", user.Email).Count(&count)
-	if count > 0 {
-		return errors.New("user already exists")
-	}
-
-	// Hash Password
+func (s *UserService) CreateUser(uDB *gorm.DB, tenantID string, user *models.User, password string) error {
+	// Hash password and insert — validation/duplicate checks are done in the handler
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
 	user.PasswordHash = string(hashedPassword)
 
-	user.IsActive = true
-	user.IsVerified = true
-
-	return db.Create(user).Error
+	return uDB.Create(user).Error
 }

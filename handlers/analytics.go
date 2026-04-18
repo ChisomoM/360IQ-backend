@@ -36,7 +36,8 @@ func (h *AnalyticsHandler) GetDashboardStats(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
-	stats, err := h.analyticsService.GetDashboardStats(db, actor)
+	tenantID, _ := c.Get("tenantID").(string)
+	stats, err := h.analyticsService.GetDashboardStats(db, tenantID, actor)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}
@@ -105,7 +106,8 @@ func (h *AnalyticsHandler) ExportAnalyticsPDF(c echo.Context) error {
 	if !ok {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
-	stats, err := h.analyticsService.GetDashboardStats(db, actor)
+	tenantID, _ := c.Get("tenantID").(string)
+	stats, err := h.analyticsService.GetDashboardStats(db, tenantID, actor)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}

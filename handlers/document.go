@@ -4,9 +4,11 @@ import (
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -47,9 +49,23 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 	// Upload to MinIO
 	// Logic: Use tenantID and department as bucket/folder
 	deptIDStr := c.FormValue("department_id")
+	deptIDsStrs := c.Request().Form["department_ids[]"]
+	// Also support comma-separated or single-value department_ids (non-array form encoding)
+	if len(deptIDsStrs) == 0 {
+		if v := c.FormValue("department_ids"); v != "" {
+			deptIDsStrs = []string{v}
+		}
+	}
+
+	// Determine primary department for folder routing (first valid ID wins)
+	primaryDeptStr := deptIDStr
+	if primaryDeptStr == "" && len(deptIDsStrs) > 0 {
+		primaryDeptStr = deptIDsStrs[0]
+	}
+
 	folder := "documents"
-	if deptIDStr != "" {
-		folder = fmt.Sprintf("departments/%s", deptIDStr)
+	if primaryDeptStr != "" {
+		folder = fmt.Sprintf("departments/%s", primaryDeptStr)
 	}
 
 	filePath, err := h.uploadService.UploadFile(file, header, tenantID, folder)
@@ -61,7 +77,7 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 
 	// Map form values to Document model
 	doc := models.Document{
-		TenantID:        tenantID,
+		TenantBaseModel: models.TenantBaseModel{TenantID: tenantID},
 		Title:           c.FormValue("title"),
 		Description:     c.FormValue("description"),
 		DocumentType:    c.FormValue("document_type"),
@@ -76,16 +92,50 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 		VisibilityLevel: c.FormValue("visibility_level"),
 	}
 
-	if deptIDStr != "" {
-		id, err := uuid.Parse(deptIDStr)
-		if err == nil {
-			doc.DepartmentID = &id
+	// Parsing tags from JSON
+	tagsVal := c.FormValue("tags")
+	if tagsVal != "" {
+		_ = json.Unmarshal([]byte(tagsVal), &doc.Tags)
+	}
+
+	// Parsing encryption
+	if isEnc := c.FormValue("is_encrypted"); isEnc != "" {
+		b, _ := strconv.ParseBool(isEnc)
+		doc.IsEncrypted = b
+	}
+
+	// Resolve department IDs — support both legacy department_id and new department_ids[]
+	var allDeptIDs []uuid.UUID
+	var primaryDeptID uuid.UUID
+
+	for _, raw := range deptIDsStrs {
+		if id, err := uuid.Parse(raw); err == nil {
+			allDeptIDs = append(allDeptIDs, id)
 		}
+	}
+	// Fallback: legacy single department_id field
+	if len(allDeptIDs) == 0 && deptIDStr != "" {
+		if id, err := uuid.Parse(deptIDStr); err == nil {
+			allDeptIDs = append(allDeptIDs, id)
+		}
+	}
+	if len(allDeptIDs) > 0 {
+		primaryDeptID = allDeptIDs[0]
+		doc.DepartmentID = &primaryDeptID
 	}
 
 	// Create record
 	if err := h.documentService.CreateDocument(tenantDB, &doc); err != nil {
+		c.Logger().Errorf("CreateDocument DB error: %v", err)
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to save document metadata"))
+	}
+
+	// Write department associations to the join table
+	if len(allDeptIDs) > 0 {
+		if err := h.documentService.SetDocumentDepartments(tenantDB, tenantID, doc.ID, allDeptIDs, primaryDeptID); err != nil {
+			c.Logger().Errorf("SetDocumentDepartments error: %v", err)
+			// Non-fatal: document is created; log and continue
+		}
 	}
 
 	return c.JSON(http.StatusCreated, response.Success(doc))
@@ -101,10 +151,9 @@ func (h *DocumentHandler) ListDocuments(c echo.Context) error {
 
 	tenantID := c.Get("tenantID").(string)
 
-	// Get actor for scoping
-	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	// Get actor for scoping (already fetched by RBAC middleware)
+	actor, ok := c.Get("user").(*models.User)
+	if !ok || actor == nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
@@ -116,7 +165,7 @@ func (h *DocumentHandler) ListDocuments(c echo.Context) error {
 	filters["category"] = c.QueryParam("category")
 	filters["search"] = c.QueryParam("search")
 
-	docs, err := h.documentService.ListDocuments(tenantDB, tenantID, filters, &actor)
+	docs, err := h.documentService.ListDocuments(tenantDB, tenantID, filters, actor)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to list documents"))
 	}
@@ -138,18 +187,17 @@ func (h *DocumentHandler) GetDocument(c echo.Context) error {
 	}
 
 	// Load actor so we can enforce document-level visibility
-	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actor, ok := c.Get("user").(*models.User)
+	if !ok || actor == nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	doc, err := h.documentService.GetDocument(tenantDB, id, []string{"Department", "Owner", "CreatedBy", "Versions"})
+	doc, err := h.documentService.GetDocument(tenantDB, id, []string{"Department", "Owner", "CreatedBy", "Versions", "DocumentDepartments", "DocumentDepartments.Department"})
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	if !services.CanAccessDocument(&actor, doc) {
+	if !services.CanAccessDocument(tenantDB, actor, doc) {
 		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to view this document"))
 	}
 
@@ -173,8 +221,8 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 	actorID, _ := uuid.Parse(actorIDStr)
 	tenantID := c.Get("tenantID").(string)
 
-	var actor models.User
-	if err := tenantDB.Preload("Role.Permissions").First(&actor, "id = ?", actorIDStr).Error; err != nil {
+	actor, ok := c.Get("user").(*models.User)
+	if !ok || actor == nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
@@ -189,13 +237,11 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 		isDesignatedSigner = true
 	}
 
+	// Check if user has manage_documents permission
 	hasManage := false
-	for _, p := range actor.Role.Permissions {
-		if p.Code == "manage_documents" {
-			hasManage = true
-			break
-		}
-	}
+	rbacSvc := services.NewRBACService()
+	hasManagePerm, _ := rbacSvc.HasPermission(tenantDB, tenantID, actor.ID, "documents.update")
+	hasManage = hasManagePerm
 
 	// Must be either a designated signer, have manage_documents permission, or be the document owner
 	if !isDesignatedSigner && !hasManage && doc.OwnerID != actor.ID {
@@ -282,12 +328,14 @@ func (h *DocumentHandler) UpdateDocument(c echo.Context) error {
 	}
 
 	var req struct {
-		Title           string `json:"title"`
-		Description     string `json:"description"`
-		VisibilityLevel string `json:"visibility_level"`
-		Status          string `json:"status"`
-		Category        string `json:"category"`
-		DocumentType    string `json:"document_type"`
+		Title           string      `json:"title"`
+		Description     string      `json:"description"`
+		VisibilityLevel string      `json:"visibility_level"`
+		Status          string      `json:"status"`
+		Category        string      `json:"category"`
+		DocumentType    string      `json:"document_type"`
+		DepartmentIDs   []string    `json:"department_ids"`
+		PrimaryDeptID   string      `json:"primary_department_id"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
@@ -323,6 +371,28 @@ func (h *DocumentHandler) UpdateDocument(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update document"))
 	}
 
+	// Sync department associations if provided
+	if len(req.DepartmentIDs) > 0 {
+		var deptUUIDs []uuid.UUID
+		var primaryUUID uuid.UUID
+
+		for _, raw := range req.DepartmentIDs {
+			if parsed, err := uuid.Parse(raw); err == nil {
+				deptUUIDs = append(deptUUIDs, parsed)
+			}
+		}
+		if req.PrimaryDeptID != "" {
+			primaryUUID, _ = uuid.Parse(req.PrimaryDeptID)
+		}
+		if primaryUUID == uuid.Nil && len(deptUUIDs) > 0 {
+			primaryUUID = deptUUIDs[0]
+		}
+
+		if err := h.documentService.SetDocumentDepartments(tenantDB, tenantID, id, deptUUIDs, primaryUUID); err != nil {
+			c.Logger().Errorf("SetDocumentDepartments error: %v", err)
+		}
+	}
+
 	// Return updated document
 	var updated models.Document
 	tenantDB.First(&updated, id)
@@ -351,7 +421,7 @@ func (h *DocumentHandler) GetVersions(c echo.Context) error {
 }
 
 // DownloadDocument streams the file for a document directly from MinIO to the client.
-// GET /api/v1/documents/:id/download
+// GET /api/v1/documents/:id/download?version_id=<uuid>
 func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
@@ -363,9 +433,8 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
 	}
 
-	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actor, ok := c.Get("user").(*models.User)
+	if !ok || actor == nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
@@ -376,7 +445,7 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	if !services.CanAccessDocument(&actor, doc) {
+	if !services.CanAccessDocument(tenantDB, actor, doc) {
 		var sigReq models.SignatureRequest
 		err := tenantDB.
 			Where("document_id = ? AND signer_id = ? AND status IN ?", id, actor.ID, []string{"pending", "signed"}).
@@ -386,7 +455,34 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 		}
 	}
 
-	obj, err := h.uploadService.GetFile(tenant, doc.FilePath)
+	// Check if a specific version is requested
+	var filePath, fileName, fileType string
+
+	versionIDStr := c.QueryParam("version_id")
+	if versionIDStr != "" {
+		// Download specific version
+		versionID, err := uuid.Parse(versionIDStr)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, response.Error("Invalid version ID"))
+		}
+
+		var version models.DocumentVersion
+		err = tenantDB.Where("id = ? AND document_id = ?", versionID, id).First(&version).Error
+		if err != nil {
+			return c.JSON(http.StatusNotFound, response.Error("Document version not found"))
+		}
+
+		filePath = version.FilePath
+		fileName = version.FileName
+		fileType = "" // Versions don't store file type separately
+	} else {
+		// Download current document
+		filePath = doc.FilePath
+		fileName = doc.FileName
+		fileType = doc.FileType
+	}
+
+	obj, err := h.uploadService.GetFile(tenant, filePath)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to retrieve file from storage"))
 	}
@@ -397,7 +493,7 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to read file metadata"))
 	}
 
-	contentType := doc.FileType
+	contentType := fileType
 	if contentType == "" {
 		contentType = info.ContentType
 	}
@@ -405,9 +501,8 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 		contentType = "application/octet-stream"
 	}
 
-	fileName := doc.FileName
 	if fileName == "" {
-		fileName = doc.FilePath
+		fileName = filePath
 	}
 
 	c.Response().Header().Set(echo.HeaderContentDisposition, fmt.Sprintf(`attachment; filename="%s"`, fileName))
@@ -421,59 +516,35 @@ func (h *DocumentHandler) DownloadDocument(c echo.Context) error {
 	return nil
 }
 
-// =============================================
-// LEGACY HANDLERS
-// =============================================
-
-// ReviewDocument handles approving/rejecting a specific document (legacy review)
-func (h *DocumentHandler) ReviewDocument(c echo.Context) error {
+// GetDocumentAccessLogs returns audit trail of access/modifications to a document
+// GET /api/v1/documents/:id/access-logs
+func (h *DocumentHandler) GetDocumentAccessLogs(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
 	}
 
-	userID, err := uuid.Parse(c.Param("id"))
+	docID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid user ID format"))
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
 	}
 
-	var req struct {
-		DocumentType string `json:"document_type"` // nrc_front, nrc_back, signature
-		Status       string `json:"status"`        // approved, rejected
-		Comments     string `json:"comments"`
-	}
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
+	// Verify document exists
+	var doc models.Document
+	if err := tenantDB.First(&doc, docID).Error; err != nil {
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	reviewerID := uuid.Nil
-	reviewerIDStr, ok := c.Get("user_id").(string)
-	if ok {
-		reviewerID, _ = uuid.Parse(reviewerIDStr)
+	// Get access logs
+	var logs []models.DocumentAccessLog
+	if err := tenantDB.
+		Preload("User").
+		Where("document_id = ?", docID).
+		Order("created_at DESC").
+		Find(&logs).Error; err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch access logs"))
 	}
 
-	if err := h.documentService.ReviewDocument(tenantDB, userID, req.DocumentType, req.Status, req.Comments, reviewerID); err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Failed to review document"))
-	}
-
-	return c.JSON(http.StatusOK, response.SuccessWithMessage("Document review updated", nil))
+	return c.JSON(http.StatusOK, response.Success(logs))
 }
 
-// GetUserReviews returns document reviews for a specific user (legacy reviews)
-func (h *DocumentHandler) GetUserReviews(c echo.Context) error {
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
-	}
-
-	userID, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid user ID format"))
-	}
-	reviews, err := h.documentService.GetUserDocumentReviews(tenantDB, userID)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch document reviews"))
-	}
-
-	return c.JSON(http.StatusOK, response.Success(reviews))
-}

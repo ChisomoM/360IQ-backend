@@ -23,9 +23,10 @@ type AvecAdminLoginRequest struct {
 }
 
 type AvecAdminLoginResponse struct {
-	Token string `json:"token"`
-	Email string `json:"email"`
-	Role  string `json:"role"`
+	Token    string `json:"token"`
+	Email    string `json:"email"`
+	Role     string `json:"role"`
+	UserType string `json:"user_type"` // Always "controlhub_admin" — mirrors frontend AccountType
 }
 
 // NewAvecAdminService creates a new AvecAdminService instance
@@ -53,11 +54,12 @@ func (s *AvecAdminService) LoginAvecAdmin(db *gorm.DB, req AvecAdminLoginRequest
 
 	// Generate JWT
 	claims := jwt.MapClaims{
-		"sub":   sa.ID.String(),      // AvecAdmin UUID
-		"email": sa.Email,
-		"role":  "controlhub",        // Identifies as ControlHub user, not tenant
-		"level": "avec_admin",        // Level for ControlHub super admins
-		"exp":   time.Now().Add(4 * time.Hour).Unix(), // 4 hours expiry
+		"sub":       sa.ID.String(), // AvecAdmin UUID
+		"email":     sa.Email,
+		"role":      "controlhub",        // Identifies as ControlHub user, not tenant
+		"level":     "avec_admin",        // Level for ControlHub super admins
+		"user_type": "controlhub_admin",  // Explicit type claim — matches frontend AccountType
+		"exp":       time.Now().Add(4 * time.Hour).Unix(), // 4 hours expiry
 	}
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
 	tokenString, err := token.SignedString([]byte(s.cfg.JWTSecret))
@@ -66,8 +68,9 @@ func (s *AvecAdminService) LoginAvecAdmin(db *gorm.DB, req AvecAdminLoginRequest
 	}
 
 	return &AvecAdminLoginResponse{
-		Token: tokenString,
-		Email: sa.Email,
-		Role:  "controlhub",
+		Token:    tokenString,
+		Email:    sa.Email,
+		Role:     "controlhub",
+		UserType: "controlhub_admin",
 	}, nil
 }

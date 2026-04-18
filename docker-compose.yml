@@ -2,16 +2,15 @@ services:
   postgres:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: Probase@06
-      POSTGRES_DB: dims_meta
+      POSTGRES_USER: dims_user
+      POSTGRES_PASSWORD: Password@06
+      POSTGRES_DB: dims_main
     ports:
-      - "5433:5432"
+      - "5443:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./docker/init-meta.sql:/docker-entrypoint-initdb.d/01-init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d dims_meta"]
+      test: ["CMD-SHELL", "pg_isready -U dims_user -d dims_main"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -22,13 +21,11 @@ services:
       - "8033:8033"
     environment:
       DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USERNAME: postgres
-      DB_PASSWORD: Probase@06
+      DB_PORT: 5443
+      DB_USERNAME: dims_user
+      DB_PASSWORD: Password@06
       APP_PORT: 8033
       ENV: development
-      META_DB_NAME: dims_meta
-      DEFAULT_TENANT_ID: dims_meta
     depends_on:
       postgres:
         condition: service_healthy
@@ -38,7 +35,7 @@ services:
     image: minio/minio
     ports:
       - "9002:9000"
-      - "9003:9001"
+      - "9008:9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin

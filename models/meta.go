@@ -8,11 +8,15 @@ type TenantConfig struct {
 
 // TenantBranding represents visual customization
 type TenantBranding struct {
-	LogoURL      string `json:"logo_url"`
-	PrimaryColor string `json:"primary_color"` // e.g., #1a2b3c
-	ShortName    string `json:"short_name"`    // avec
-	LongName     string `json:"long_name"`     // AVEC (Association for Vocational and Educational Change)
-	Tagline      string `json:"tagline"`
+	LogoURL           string `json:"logo_url"`
+	PrimaryColor      string `json:"primary_color"`      // e.g., #1a2b3c - main brand color
+	SecondaryColor    string `json:"secondary_color"`    // e.g., #febb00 - secondary accent
+	AccentColor       string `json:"accent_color"`       // e.g., #172E70 - tertiary accent
+	DestructiveColor  string `json:"destructive_color"`  // e.g., #dc2626 - error/danger indicator
+	SuccessColor      string `json:"success_color"`      // e.g., #10b981 - success/positive indicator
+	ShortName         string `json:"short_name"`         // avec
+	LongName          string `json:"long_name"`          // AVEC (Association for Vocational and Educational Change)
+	Tagline           string `json:"tagline"`
 }
 
 // TenantSettings represents functional toggles
@@ -21,11 +25,10 @@ type TenantSettings struct {
 	Enforce2FA              bool `json:"enforce_2fa"`
 }
 
-// Tenant represents a tenant in the meta database
+// Tenant represents a tenant in the database
 type Tenant struct {
 	BaseModel
 	Name     string `json:"name" gorm:"uniqueIndex;not null"`
-	DBName   string `json:"db_name" gorm:"uniqueIndex;not null"`
 	Status   string `json:"status" gorm:"index;default:'active'"` // active, inactive
 	Type     string `json:"type" gorm:"default:'company';index"`  // parastetal, company, higher-education
 	Config   string `json:"config" gorm:"type:jsonb"`             // JSON config for tenant

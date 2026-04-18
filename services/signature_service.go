@@ -41,6 +41,11 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 		return nil, errors.New("document not found")
 	}
 
+	// Enforce: signatures can only be requested on approved documents
+	if doc.Status != "approved" {
+		return nil, fmt.Errorf("signatures can only be requested on approved documents (current status: %s)", doc.Status)
+	}
+
 	// Validate the signer exists
 	var signer models.User
 	if err := db.First(&signer, "id = ?", signerID).Error; err != nil {
@@ -112,6 +117,19 @@ func (s *SignatureService) Sign(db *gorm.DB, requestID, signerID uuid.UUID, para
 		return nil, errors.New("signature request has expired")
 	}
 
+	// Enforce sign_order: all previous signers must have already signed
+	if req.SignOrder > 1 {
+		var pendingPrior int64
+		if err := db.Model(&models.SignatureRequest{}).
+			Where("document_id = ? AND sign_order < ? AND status != ?", req.DocumentID, req.SignOrder, models.SignatureStatusSigned).
+			Count(&pendingPrior).Error; err != nil {
+			return nil, errors.New("failed to check signing order")
+		}
+		if pendingPrior > 0 {
+			return nil, errors.New("cannot sign out of order - previous signers must sign first")
+		}
+	}
+
 	now := time.Now()
 
 	// Build deterministic proof string and hash it
@@ -132,6 +150,15 @@ func (s *SignatureService) Sign(db *gorm.DB, requestID, signerID uuid.UUID, para
 
 	if err := db.Model(&req).Updates(updates).Error; err != nil {
 		return nil, fmt.Errorf("recording signature: %w", err)
+	}
+
+	// Check if all signatures for this document are now signed
+	var pendingCount int64
+	if err := db.Model(&models.SignatureRequest{}).
+		Where("document_id = ? AND status = ?", req.DocumentID, models.SignatureStatusPending).
+		Count(&pendingCount).Error; err == nil && pendingCount == 0 {
+		// All signatures complete - update document status to "signed"
+		_ = db.Model(&models.Document{}).Where("id = ?", req.DocumentID).Update("status", "signed")
 	}
 
 	req.Status = models.SignatureStatusSigned
@@ -171,7 +198,7 @@ func (s *SignatureService) Decline(db *gorm.DB, requestID, signerID uuid.UUID, n
 // GetRequestsForSigner returns all pending signature requests assigned to a user.
 func (s *SignatureService) GetRequestsForSigner(db *gorm.DB, signerID uuid.UUID) ([]models.SignatureRequest, error) {
 	var reqs []models.SignatureRequest
-	err := db.
+	err := db.Model(&models.SignatureRequest{}).
 		Preload("Document").
 		Preload("RequestedBy").
 		Where("signer_id = ?", signerID).
@@ -183,11 +210,20 @@ func (s *SignatureService) GetRequestsForSigner(db *gorm.DB, signerID uuid.UUID)
 // GetRequestsForDocument returns all signature requests on a given document.
 func (s *SignatureService) GetRequestsForDocument(db *gorm.DB, documentID uuid.UUID) ([]models.SignatureRequest, error) {
 	var reqs []models.SignatureRequest
-	err := db.
+	err := db.Model(&models.SignatureRequest{}).
 		Preload("Signer").
 		Preload("RequestedBy").
 		Where("document_id = ?", documentID).
 		Order("sign_order asc, created_at asc").
 		Find(&reqs).Error
 	return reqs, err
+}
+
+// AutoExpireRequests marks expired signature requests as expired if their expiry date has passed.
+// This should be called periodically by a background job or cron task.
+func (s *SignatureService) AutoExpireRequests(db *gorm.DB) error {
+	now := time.Now()
+	return db.Model(&models.SignatureRequest{}).
+		Where("status = ? AND expires_at IS NOT NULL AND expires_at < ?", models.SignatureStatusPending, now).
+		Update("status", models.SignatureStatusExpired).Error
 }

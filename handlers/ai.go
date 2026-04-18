@@ -4,6 +4,7 @@ import (
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -54,18 +55,24 @@ func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 	}
 
 	// Load actor for visibility enforcement
+	userIDStr, ok := c.Get("user_id").(string)
+	if !ok || userIDStr == "" {
+		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
+	}
+
 	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	doc, err := h.documentService.GetDocument(tenantDB, id, nil)
+	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	if !services.CanAccessDocument(&actor, doc) {
+	if !services.CanAccessDocument(tenantDB, &actor, doc) {
 		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
 	}
 
@@ -104,18 +111,25 @@ func (h *AIHandler) AnalyzeDocument(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
 	}
 
+	// Load actor for visibility enforcement
+	userIDStr, ok := c.Get("user_id").(string)
+	if !ok || userIDStr == "" {
+		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
+	}
+
 	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	doc, err := h.documentService.GetDocument(tenantDB, id, nil)
+	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	if !services.CanAccessDocument(&actor, doc) {
+	if !services.CanAccessDocument(tenantDB, &actor, doc) {
 		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
 	}
 
@@ -151,18 +165,25 @@ func (h *AIHandler) GetDocumentChartData(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
 	}
 
+	// Load actor for visibility enforcement
+	userIDStr, ok := c.Get("user_id").(string)
+	if !ok || userIDStr == "" {
+		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
+	}
+
 	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	doc, err := h.documentService.GetDocument(tenantDB, id, nil)
+	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
-	if !services.CanAccessDocument(&actor, doc) {
+	if !services.CanAccessDocument(tenantDB, &actor, doc) {
 		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
 	}
 
@@ -207,9 +228,12 @@ func (h *AIHandler) Chat(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
 	}
 
+	tenantID := c.Get("tenantID").(string)
+
 	var req struct {
-		Message  string                   `json:"message"`
-		History  []map[string]string      `json:"history"`
+		Message    string                   `json:"message"`
+		History    []map[string]string      `json:"history"`
+		DocumentID *string                  `json:"document_id,omitempty"` // optional: pass document ID for context
 	}
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request payload"))
@@ -218,17 +242,68 @@ func (h *AIHandler) Chat(c echo.Context) error {
 	if req.Message == "" {
 		return c.JSON(http.StatusBadRequest, response.Error("Message cannot be empty"))
 	}
-	log.Printf("[Chat] Message=%q historyLen=%d", req.Message, len(req.History))
+	log.Printf("[Chat] Message=%q historyLen=%d documentID=%v", req.Message, len(req.History), req.DocumentID)
 
-	// Call the AI chat service
+	// If a document is provided, use document-aware chat
+	if req.DocumentID != nil && *req.DocumentID != "" {
+		docID, err := uuid.Parse(*req.DocumentID)
+		if err != nil {
+			return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+		}
+
+		// Load actor for visibility enforcement
+		userIDStr, ok := c.Get("user_id").(string)
+		if !ok || userIDStr == "" {
+			return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
+		}
+
+		var actor models.User
+		actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
+			return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+		}
+
+		// Fetch the document
+		docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		doc, err := h.documentService.GetDocument(docDB, docID, nil)
+		if err != nil {
+			return c.JSON(http.StatusNotFound, response.Error("Document not found"))
+		}
+
+		// Check access permissions
+		if !services.CanAccessDocument(tenantDB, &actor, doc) {
+			return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
+		}
+
+		// Extract document text
+		docText, err := h.extractionService.ExtractText(tenantID, doc.FilePath)
+		if err != nil {
+			return c.JSON(http.StatusUnprocessableEntity, response.Error("Could not extract text: "+err.Error()))
+		}
+
+		// Call the AI chat service with document context
+		reply, err := h.aiService.ChatWithDocument(c.Request().Context(), req.Message, doc.Title, doc.DocumentType, docText, req.History)
+		if err != nil {
+			log.Printf("[Chat] aiService.ChatWithDocument error: %v", err)
+			return c.JSON(http.StatusInternalServerError, response.Error("AI chat failed: "+err.Error()))
+		}
+
+		log.Printf("[Chat] Reply len=%d (with document context)", len(reply))
+		return c.JSON(http.StatusOK, response.Success(map[string]interface{}{
+			"message":   reply,
+			"document_id": req.DocumentID,
+		}))
+	}
+
+	// Call the standard AI chat service (no document context)
 	reply, err := h.aiService.Chat(c.Request().Context(), req.Message, req.History)
 	if err != nil {
 		log.Printf("[Chat] aiService.Chat error: %v", err)
 		return c.JSON(http.StatusInternalServerError, response.Error("AI chat failed: "+err.Error()))
 	}
-	log.Printf("[Chat] Reply len=%d", len(reply))
+	log.Printf("[Chat] Reply len=%d (no document context)", len(reply))
 
-	return c.JSON(http.StatusOK, response.Success(map[string]string{
+	return c.JSON(http.StatusOK, response.Success(map[string]interface{}{
 		"message": reply,
 	}))
 }
@@ -257,8 +332,13 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 	}
 
 	var actor models.User
-	userIDStr, _ := c.Get("user_id").(string)
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	userIDStr, ok := c.Get("user_id").(string)
+	if !ok || userIDStr == "" {
+		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
+	}
+
+	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
@@ -268,11 +348,12 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID: "+idStr))
 		}
-		doc, err := h.documentService.GetDocument(tenantDB, id, nil)
+		docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		doc, err := h.documentService.GetDocument(docDB, id, nil)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, response.Error("Document not found: "+idStr))
 		}
-		if !services.CanAccessDocument(&actor, doc) {
+		if !services.CanAccessDocument(tenantDB, &actor, doc) {
 			return c.JSON(http.StatusForbidden, response.Error("Forbidden: no access to document "+idStr))
 		}
 		ext := strings.ToLower(filepath.Ext(doc.FileName))
@@ -290,4 +371,73 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response.Success(data))
+}
+
+// GeneratePredictiveAnalysis generates AI-powered predictive insights from chart/spreadsheet data
+// POST /api/v1/ai/predictive-analysis
+func (h *AIHandler) GeneratePredictiveAnalysis(c echo.Context) error {
+	if h.aiService == nil {
+		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured — set OPENAI_API_KEY in .env"))
+	}
+
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	var req struct {
+		ChartData       interface{} `json:"chart_data"`        // The actual chart/spreadsheet data
+		DocumentID      *string     `json:"document_id"`       // optional: reference to source document
+		DocumentTitle   string      `json:"document_title"`    // Title/name of the data source
+		MetricsContext  string      `json:"metrics_context"`   // Description of what metrics are being analyzed
+		AnalysisContext string      `json:"analysis_context"`  // Additional context
+	}
+
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid request payload"))
+	}
+
+	if req.ChartData == nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Chart data is required"))
+	}
+
+	// Serialize chart data for AI context
+	chartDataBytes, _ := json.Marshal(req.ChartData)
+	chartDataStr := string(chartDataBytes)
+
+	// Cap chart data context to reasonable size
+	if len(chartDataStr) > 2000 {
+		chartDataStr = chartDataStr[:2000] + "\n[... data truncated ...]"
+	}
+
+	// Build document info string
+	documentInfo := req.DocumentTitle
+	if req.DocumentID != nil && *req.DocumentID != "" {
+		documentInfo += " (ID: " + *req.DocumentID + ")"
+	}
+	if documentInfo == "" {
+		documentInfo = "Uploaded spreadsheet data"
+	}
+
+	// Build metrics context
+	metricsContext := req.MetricsContext
+	if req.AnalysisContext != "" {
+		metricsContext += "\nAnalysis Context: " + req.AnalysisContext
+	}
+	if metricsContext == "" {
+		metricsContext = "Financial/operational metrics from document"
+	}
+
+	// Call AI service for predictive analysis
+	analysis, err := h.aiService.GeneratePredictiveAnalysis(
+		c.Request().Context(),
+		chartDataStr,
+		documentInfo,
+		metricsContext,
+	)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Predictive analysis failed: "+err.Error()))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(analysis))
 }

@@ -1,0 +1,9 @@
+FROM alpine:latest
+WORKDIR /app
+RUN apk --no-cache add ca-certificates
+
+COPY dims-backend .
+RUN chmod +x ./dims-backend
+
+EXPOSE 8032
+CMD ["./dims-backend"]

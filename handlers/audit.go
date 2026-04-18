@@ -4,6 +4,7 @@ import (
 	"backend/models"
 	"backend/pkg/response"
 	"net/http"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -45,7 +46,23 @@ func (h *AuditHandler) CreateLog(c echo.Context) error {
 		log.UserAgent = c.Request().UserAgent()
 	}
 
-	if err := tenantDB.Create(&log).Error; err != nil {
+	tenantID, _ := c.Get("tenantID").(string)
+	payload := map[string]interface{}{
+		"id":          uuid.New(),
+		"created_at":  time.Now(),
+		"updated_at":  time.Now(),
+		"tenant_id":   tenantID,
+		"user_id":     log.UserID,
+		"action":      log.Action,
+		"resource":    log.Resource,
+		"resource_id": log.ResourceID,
+		"details":     log.Details,
+		"ip_address":  log.IPAddress,
+		"user_agent":  log.UserAgent,
+	}
+
+	auditDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := auditDB.Table("audit_logs").Create(payload).Error; err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create audit log"))
 	}
 

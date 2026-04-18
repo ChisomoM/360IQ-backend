@@ -79,7 +79,7 @@ func (h *RoleHandler) CreateRole(c echo.Context) error {
 	role := &models.Role{
 		Name:        req.Name,
 		Description: req.Description,
-		Level:       req.Level,
+		// Level:       req.Level,
 	}
 
 	if err := h.roleService.CreateRole(tenantDB, role, req.PermissionIDs); err != nil {

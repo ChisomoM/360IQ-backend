@@ -5,41 +5,61 @@ import (
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
+	"encoding/json"
 	"net/http"
-
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 )
 
 type TenantHandler struct {
 	tenantService    *services.TenantService
 	AvecAdminService *services.AvecAdminService
+	uploadService    *services.UploadService
 }
 
-func NewTenantHandler(ts *services.TenantService, sas *services.AvecAdminService) *TenantHandler {
-	return &TenantHandler{
-		tenantService:    ts,
-		AvecAdminService: sas,
+// tenantClientResponse is the API response shape for a tenant — config is parsed from JSON string.
+type tenantClientResponse struct {
+	ID        string              `json:"id"`
+	Name      string              `json:"name"`
+	Status    string              `json:"status"`
+	Type      string              `json:"type"`
+	Config    models.TenantConfig `json:"config"`
+	Features  string              `json:"features"`
+	CreatedAt interface{}         `json:"created_at"`
+	UpdatedAt interface{}         `json:"updated_at"`
+}
+
+func tenantToResponse(t *models.Tenant) tenantClientResponse {
+	var cfg models.TenantConfig
+	json.Unmarshal([]byte(t.Config), &cfg) //nolint:errcheck
+	return tenantClientResponse{
+		ID:        t.ID.String(),
+		Name:      t.Name,
+		Status:    t.Status,
+		Type:      t.Type,
+		Config:    cfg,
+		Features:  t.Features,
+		CreatedAt: t.CreatedAt,
+		UpdatedAt: t.UpdatedAt,
 	}
 }
 
-// OnboardRequest defines the payload for creating a new union
-type OnboardRequest struct {
-	Name          string `json:"name" validate:"required"`
-	DBName        string `json:"db_name" validate:"required"`
-	Type          string `json:"type"`
-	PrimaryColor  string `json:"primary_color"`
-	AdminEmail    string `json:"admin_email" validate:"required,email"`
-	AdminPassword string `json:"admin_password" validate:"required,min=8"`
+func NewTenantHandler(ts *services.TenantService, sas *services.AvecAdminService, us *services.UploadService) *TenantHandler {
+	return &TenantHandler{
+		tenantService:    ts,
+		AvecAdminService: sas,
+		uploadService:    us,
+	}
 }
 
 // OnboardResponse returns tenant provisioning details for frontend
 type OnboardResponse struct {
 	TenantID string `json:"tenant_id"`
-	DBName   string `json:"db_name"`
 	Name     string `json:"name"`
 }
 
-// LoginAvecAdmin handles ControlHub AvecAdmin login
+// LoginAvecAdmin handles ControlHub AvecAdmin login (consolidated from ControlHubAuthHandler)
+// POST /controlhub/auth/login
 // POST /api/v1/controlhub/auth/login
 func (h *TenantHandler) LoginAvecAdmin(c echo.Context) error {
 	var req services.AvecAdminLoginRequest
@@ -47,8 +67,9 @@ func (h *TenantHandler) LoginAvecAdmin(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
 	}
 
-	metaDB := db.GetMetaDB()
-	resp, err := h.AvecAdminService.LoginAvecAdmin(metaDB, req)
+	// Use unified database (no longer separate meta DB)
+	unifiedDB := db.GetDB()
+	resp, err := h.AvecAdminService.LoginAvecAdmin(unifiedDB, req)
 	if err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Invalid credentials"))
 	}
@@ -56,23 +77,63 @@ func (h *TenantHandler) LoginAvecAdmin(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.Success(resp))
 }
 
+// RefreshToken handles ControlHub token refresh (consolidated from ControlHubAuthHandler)
+// POST /controlhub/auth/refresh
+// POST /api/v1/controlhub/auth/refresh
+func (h *TenantHandler) RefreshToken(c echo.Context) error {
+	// TODO: Implement token refresh logic
+	return c.JSON(http.StatusNotImplemented, response.Error("Token refresh not yet implemented"))
+}
+
+// Logout handles ControlHub logout (token invalidation) (consolidated from ControlHubAuthHandler)
+// POST /controlhub/auth/logout
+// POST /api/v1/controlhub/auth/logout
+func (h *TenantHandler) Logout(c echo.Context) error {
+	// For stateless JWT, logout is typically handled client-side
+	// But you can implement token blacklisting here if needed
+	return c.JSON(http.StatusOK, response.Success(map[string]string{
+		"message": "Logged out successfully",
+	}))
+}
+
 // Onboard handles new union setup
 // POST /api/v1/tenants/onboard
 func (h *TenantHandler) Onboard(c echo.Context) error {
-	var req OnboardRequest
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
+	name := c.FormValue("name")
+	tenantType := c.FormValue("type")
+	primaryColor := c.FormValue("primary_color")
+	secondaryColor := c.FormValue("secondary_color")
+	accentColor := c.FormValue("accent_color")
+	adminEmail := c.FormValue("admin_email")
+	adminPassword := c.FormValue("admin_password")
+
+	// Validate required fields
+	if name == "" || adminEmail == "" || adminPassword == "" {
+		return c.JSON(http.StatusBadRequest, response.Error("Missing required fields: name, admin_email, admin_password"))
 	}
 
-	if err := h.tenantService.OnboardTenant(req.Name, req.DBName, req.Type, req.PrimaryColor, req.AdminEmail, req.AdminPassword); err != nil {
+	// Generate a clean UUID-based tenant identifier
+	tenantID := uuid.New().String()
+
+	logoURL := ""
+	file, header, err := c.Request().FormFile("logo")
+	if err == nil {
+		defer file.Close()
+		if err := h.uploadService.ValidateFile(header); err == nil {
+			logoPath, err := h.uploadService.UploadFile(file, header, "dims_meta", "logos/tenants/"+tenantID)
+			if err == nil {
+				logoURL = h.uploadService.GetFileURL("dims_meta", logoPath)
+			}
+		}
+	}
+
+	if err := h.tenantService.OnboardTenant(name, tenantID, tenantType, primaryColor, secondaryColor, accentColor, adminEmail, adminPassword, logoURL); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}
 
-	// Return tenant details so frontend knows which tenant DB to login to
 	resp := OnboardResponse{
-		TenantID: req.DBName,
-		DBName:   req.DBName,
-		Name:     req.Name,
+		TenantID: tenantID,
+		Name:     name,
 	}
 
 	return c.JSON(http.StatusCreated, response.SuccessWithMessage("Tenant onboarded successfully", resp))
@@ -133,37 +194,120 @@ func (h *TenantHandler) UpdateBranding(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Branding updated", branding))
 }
 
-// =============== ControlHub Endpoints ===============
+// UploadLogo handles tenant logo upload
+// POST /api/v1/tenant/branding/logo
+// POST /api/v1/controlhub/clients/:id/branding/logo
+func (h *TenantHandler) UploadLogo(c echo.Context) error {
+	// Try to get ID from URL param first (ControlHub route)
+	id := c.Param("id")
+
+	// If not provided, get from context (tenant route)
+	if id == "" {
+		id = c.Get("tenantID").(string)
+	}
+
+	// Parse file
+	file, header, err := c.Request().FormFile("logo")
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Logo file is required"))
+	}
+	defer file.Close()
+
+	// Validate file (check size, type)
+	if err := h.uploadService.ValidateFile(header); err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+	}
+
+	// Upload to MinIO using tenant ID as bucket/folder
+	logoPath, err := h.uploadService.UploadFile(file, header, "dims_meta", "logos/tenants/"+id)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to upload logo: "+err.Error()))
+	}
+
+	// Generate public URL
+	logoURL := h.uploadService.GetFileURL("dims_meta", logoPath)
+
+	// Update branding with new logo URL
+	if err := h.tenantService.UpdateBrandingLogo(id, logoURL); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update branding: "+err.Error()))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(map[string]string{"logo_url": logoURL}))
+}
 
 // ListClients returns all clients (tenants) visible to ControlHub
 // GET /api/v1/controlhub/clients
 func (h *TenantHandler) ListClients(c echo.Context) error {
-	metaDB := db.GetMetaDB()
-	clients, err := h.tenantService.ListClients(metaDB)
+	uDB := db.GetDB()
+	clients, err := h.tenantService.ListClients(uDB)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}
-	return c.JSON(http.StatusOK, response.Success(clients))
+	result := make([]tenantClientResponse, len(clients))
+	for i := range clients {
+		result[i] = tenantToResponse(&clients[i])
+	}
+	return c.JSON(http.StatusOK, response.Success(result))
 }
 
 // GetClient returns a single client by ID
 // GET /api/v1/controlhub/clients/:id
 func (h *TenantHandler) GetClient(c echo.Context) error {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	id := c.Param("id")
-	client, err := h.tenantService.GetClient(metaDB, id)
+	client, err := h.tenantService.GetClient(uDB, id)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
 	}
-	return c.JSON(http.StatusOK, response.Success(client))
+	return c.JSON(http.StatusOK, response.Success(tenantToResponse(client)))
+}
+
+// GetClientAdmins returns admin users for a tenant
+// GET /api/v1/controlhub/clients/:id/admins
+func (h *TenantHandler) GetClientAdmins(c echo.Context) error {
+	uDB := db.GetDB()
+	id := c.Param("id")
+
+	admins, err := h.tenantService.GetClientAdmins(uDB, id)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
+	}
+	return c.JSON(http.StatusOK, response.Success(admins))
+}
+
+// CreateClientAdmin creates a new admin user for a tenant
+// POST /api/v1/controlhub/clients/:id/admins
+func (h *TenantHandler) CreateClientAdmin(c echo.Context) error {
+	uDB := db.GetDB()
+	id := c.Param("id")
+
+	var req struct {
+		FirstName string `json:"first_name"`
+		LastName  string `json:"last_name"`
+		Identifier string `json:"identifier"`
+		Password  string `json:"password"`
+		RoleSlug  string `json:"role_slug"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
+	}
+	if req.Identifier == "" || req.Password == "" || req.FirstName == "" || req.LastName == "" {
+		return c.JSON(http.StatusBadRequest, response.Error("first_name, last_name, email and password are required"))
+	}
+
+	user, err := h.tenantService.CreateClientAdmin(uDB, id, req.FirstName, req.LastName, req.Identifier, req.Password, req.RoleSlug)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
+	}
+	return c.JSON(http.StatusCreated, response.SuccessWithMessage("Administrator created", user))
 }
 
 // GetSettings returns client settings
 // GET /api/v1/controlhub/clients/:id/settings
 func (h *TenantHandler) GetSettings(c echo.Context) error {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	id := c.Param("id")
-	settings, err := h.tenantService.GetSettings(metaDB, id)
+	settings, err := h.tenantService.GetSettings(uDB, id)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
 	}
@@ -173,7 +317,7 @@ func (h *TenantHandler) GetSettings(c echo.Context) error {
 // UpdateSettings updates client settings
 // PATCH /api/v1/controlhub/clients/:id/settings
 func (h *TenantHandler) UpdateSettings(c echo.Context) error {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	id := c.Param("id")
 
 	var settings models.TenantSettings
@@ -181,7 +325,7 @@ func (h *TenantHandler) UpdateSettings(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid settings"))
 	}
 
-	if err := h.tenantService.UpdateClientSettings(metaDB, id, settings); err != nil {
+	if err := h.tenantService.UpdateClientSettings(uDB, id, settings); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}
 

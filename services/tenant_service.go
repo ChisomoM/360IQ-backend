@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"regexp"
 
+	"github.com/google/uuid"
+
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -26,122 +28,144 @@ func NewTenantService(cfg *config.Config, logger *zap.SugaredLogger) *TenantServ
 	}
 }
 
-// OnboardTenant creates a new tenant database and initializes it
-func (s *TenantService) OnboardTenant(name, dbName, tenantType, primaryColor, adminEmail, adminPassword string) error {
-	s.logger.Infof("[OnboardTenant] START — name=%q dbName=%q type=%q email=%q", name, dbName, tenantType, adminEmail)
+// OnboardTenant creates a new tenant and initializes it in the unified database
+func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, secondaryColor, accentColor, adminEmail, adminPassword, logoURL string) error {
+	s.logger.Infof("[OnboardTenant] START — name=%q tenantID=%q type=%q email=%q", name, tenantID, tenantType, adminEmail)
 
-	// Validate db_name: alphanumeric + underscore only (prevent SQL injection)
-	if !regexp.MustCompile(`^[a-z0-9_]+$`).MatchString(dbName) {
-		return fmt.Errorf("invalid database name: %s (must contain only lowercase alphanumeric and underscores)", dbName)
-	}
+	// Use unified database
+	uDB := db.GetDB()
 
-	metaDB := db.GetMetaDB()
-
-	// 1. Check if tenant already exists in meta
+	// 1. Check if tenant already exists
 	var existing models.Tenant
-	if err := metaDB.Where("name = ? OR db_name = ?", name, dbName).First(&existing).Error; err == nil {
-		return errors.New("tenant already exists in meta database")
+	if err := uDB.Where("name = ? OR id = ?", name, tenantID).First(&existing).Error; err == nil {
+		return errors.New("tenant already exists")
 	}
 
-	// 2. Create the Database in Postgres
-	s.logger.Infof("[OnboardTenant] Step 2 — creating database: %s", dbName)
-	if err := metaDB.Exec(fmt.Sprintf("CREATE DATABASE %s", dbName)).Error; err != nil {
-		s.logger.Errorf("[OnboardTenant] Step 2 FAILED — create database %s: %v", dbName, err)
-		return fmt.Errorf("failed to create database: %w", err)
-	}
-
-	// 3. Register info in Meta DB
+	// 2. Insert tenant into meta DB
 	if tenantType == "" {
 		tenantType = "company"
 	}
 	if primaryColor == "" {
 		primaryColor = "#1e5631"
 	}
+	if secondaryColor == "" {
+		secondaryColor = "#febb00"
+	}
+	if accentColor == "" {
+		accentColor = "#172E70"
+	}
 
 	// Validate hex color format to prevent injection
-	if !regexp.MustCompile(`^#[0-9a-fA-F]{6}$`).MatchString(primaryColor) {
+	hexRegex := regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
+	if !hexRegex.MatchString(primaryColor) {
 		primaryColor = "#1e5631"
+	}
+	if !hexRegex.MatchString(secondaryColor) {
+		secondaryColor = "#febb00"
+	}
+	if !hexRegex.MatchString(accentColor) {
+		accentColor = "#172E70"
 	}
 
 	initialConfig, err := json.Marshal(models.TenantConfig{
 		Branding: models.TenantBranding{
-			PrimaryColor: primaryColor,
-			ShortName:    name,
-			LongName:     name,
+			PrimaryColor:   primaryColor,
+			SecondaryColor: secondaryColor,
+			AccentColor:    accentColor,
+			ShortName:      name,
+			LongName:       name,
+			LogoURL:        logoURL,
 		},
 	})
 	if err != nil {
 		initialConfig = []byte("{}")
 	}
 
+	// Parse tenantID string back to UUID
+	tID, err := uuid.Parse(tenantID)
+	if err != nil {
+		return fmt.Errorf("invalid tenant ID format: %w", err)
+	}
+
 	tenant := models.Tenant{
-		Name:     name,
-		DBName:   dbName,
-		Status:   "active",
-		Type:     tenantType,
-		Config:   string(initialConfig),
-		Features: "{}",
+		BaseModel: models.BaseModel{ID: tID}, // Explicitly set ID to match the data ID
+		Name:      name,
+		Status:    "active",
+		Type:      tenantType,
+		Config:    string(initialConfig),
+		Features:  "{}",
 	}
-	if err := metaDB.Create(&tenant).Error; err != nil {
-		return fmt.Errorf("failed to save tenant to meta: %w", err)
-	}
-
-	// 4. Register connection in db.Manager
-	s.logger.Infof("[OnboardTenant] Step 4 — registering DB connection for: %s", dbName)
-	dsn := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%s sslmode=disable TimeZone=Africa/Lusaka",
-		s.cfg.DBHost, s.cfg.DBUsername, s.cfg.DBPassword, dbName, s.cfg.DBPort)
-
-	if err := db.RegisterTenantDB(dbName, dsn, s.logger); err != nil {
-		s.logger.Errorf("[OnboardTenant] Step 4 FAILED — register tenant DB: %v", err)
-		return fmt.Errorf("failed to register new tenant connection: %w", err)
+	if err := uDB.Create(&tenant).Error; err != nil {
+		return fmt.Errorf("failed to save tenant: %w", err)
 	}
 
-	tenantDB := db.GetTenantDB(dbName)
-	if tenantDB == nil {
-		s.logger.Errorf("[OnboardTenant] Step 4 FAILED — GetTenantDB returned nil for: %s", dbName)
-		return fmt.Errorf("tenant DB is nil after registration: %s", dbName)
-	}
-
-	// 5. Run Migrations
-	s.logger.Infof("[OnboardTenant] Step 5 — running migrations for: %s", dbName)
-	if err := db.MigrateDB(tenantDB, dbName, s.logger); err != nil {
-		s.logger.Errorf("[OnboardTenant] Step 5 FAILED — migrations: %v", err)
-		return fmt.Errorf("failed to migrate new tenant: %w", err)
-	}
-
-	// 6. Seed default roles/permissions
-	s.logger.Infof("[OnboardTenant] Step 6 — seeding tenant DB: %s", dbName)
-	if err := db.SeedTenantDB(tenantDB, dbName, s.cfg, s.logger); err != nil {
-		s.logger.Errorf("[OnboardTenant] Step 6 FAILED — seed: %v", err)
+	// 3. Seed default roles/permissions in unified database for this tenant
+	s.logger.Infof("[OnboardTenant] Step 3 — seeding tenant data: %s", tenantID)
+	if err := db.SeedTenantDB(uDB, tenantID, s.cfg, s.logger); err != nil {
+		s.logger.Errorf("[OnboardTenant] Step 3 FAILED — seed: %v", err)
 		return fmt.Errorf("failed to seed new tenant: %w", err)
 	}
 
-	// 7. Replace the default seeded admin user with the provided credentials
+	// Seed RBAC system roles (super_admin, admin, user) for this tenant
+	if err := db.SeedRBACRedesign(uDB, tenantID, s.cfg, s.logger); err != nil {
+		s.logger.Warnf("[OnboardTenant] RBAC seed warning for %s: %v", tenantID, err)
+		// Non-fatal — legacy roles from SeedTenantDB still cover basic access
+	}
+
+	// 3.5 Create Default Departments: Finance, HR, Procurement
+	s.logger.Infof("[OnboardTenant] Step 3.5 — creating default departments for %s", tenantID)
+	defaultDepts := []models.Department{
+		{TenantID: tenantID, Name: "Finance", Code: "FIN", Description: "Finance and Accounting Department", IsActive: true},
+		{TenantID: tenantID, Name: "Human Resources", Code: "HR", Description: "Human Resources Department", IsActive: true},
+		{TenantID: tenantID, Name: "Procurement", Code: "PROC", Description: "Procurement and Supply Chain", IsActive: true},
+	}
+	for _, dept := range defaultDepts {
+		if err := uDB.Create(&dept).Error; err != nil {
+			s.logger.Warnf("[OnboardTenant] Failed to create department %s: %v", dept.Name, err)
+		}
+	}
+
+	// Seed Dashboard Cards (requires departments to exist for visibility rules)
+	if err := db.SeedDashboardCards(uDB, tenantID, s.logger); err != nil {
+		s.logger.Warnf("[OnboardTenant] Dashboard seed warning for %s: %v", tenantID, err)
+	}
+
+	// 4. Replace the default seeded admin user with the provided credentials
 	if adminEmail != "" && adminPassword != "" {
-		s.logger.Infof("[OnboardTenant] Updating admin credentials — email: %s, tenant: %s", adminEmail, dbName)
+		s.logger.Infof("[OnboardTenant] Updating admin credentials — email: %s, tenant: %s", adminEmail, tenantID)
 
 		hash, err := bcrypt.GenerateFromPassword([]byte(adminPassword), bcrypt.DefaultCost)
 		if err != nil {
 			return fmt.Errorf("failed to hash admin password: %w", err)
 		}
 
+		// Use scoped DB for tenant
+		tenantDB := uDB.Where("tenant_id = ?", tenantID)
+
 		// GORM v2: must fetch the record first so Model() has a real primary key.
 		// Passing an empty struct results in an extra WHERE id='00000...' condition that matches nothing.
 		var adminUser models.User
 		if err := tenantDB.Where("email = ?", "admin@unidims.com").First(&adminUser).Error; err != nil {
-			s.logger.Errorf("[OnboardTenant] Could not find seeded admin user in tenant DB %s: %v", dbName, err)
+			s.logger.Errorf("[OnboardTenant] Could not find seeded admin user for %s: %v", tenantID, err)
 			return fmt.Errorf("failed to find seeded admin user: %w", err)
 		}
 
 		s.logger.Infof("[OnboardTenant] Found seeded admin user ID: %s — applying new credentials", adminUser.ID)
 
-		if err := tenantDB.Model(&adminUser).Updates(map[string]interface{}{
-			"email":         adminEmail,
-			"password_hash": string(hash),
-			"first_name":    "Admin",
-			"last_name":     "User",
-		}).Error; err != nil {
-			s.logger.Errorf("[OnboardTenant] Failed to update admin credentials for tenant %s: %v", dbName, err)
+		// Using unified DB directly for the update to ensure a clean session without accumulated table references.
+		// We scope it explicitly with ID and TenantID for safety.
+		if err := uDB.Model(&models.User{}).
+			Where("id = ? AND tenant_id = ?", adminUser.ID, tenantID).
+			Updates(map[string]interface{}{
+				"email":         adminEmail,
+				"password_hash": string(hash),
+				"first_name":    "System",
+				"last_name":     "Administrator",
+				"role_slug":     "super_admin",
+				"is_active":     true,
+				"is_verified":   true,
+			}).Error; err != nil {
+			s.logger.Errorf("[OnboardTenant] Failed to update admin credentials for tenant %s: %v", tenantID, err)
 			return fmt.Errorf("failed to update admin credentials: %w", err)
 		}
 
@@ -151,15 +175,15 @@ func (s *TenantService) OnboardTenant(name, dbName, tenantType, primaryColor, ad
 		s.logger.Infof("[OnboardTenant] Post-update check — email in DB: %s", check.Email)
 	}
 
-	s.logger.Infof("[OnboardTenant] COMPLETE — tenant %q (%s) fully provisioned", name, dbName)
+	s.logger.Infof("[OnboardTenant] COMPLETE — tenant %q (%s) fully provisioned", name, tenantID)
 	return nil
 }
 
 // UpdateBranding updates tenant visual settings
 func (s *TenantService) UpdateBranding(tenantID string, branding models.TenantBranding) error {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	var tenant models.Tenant
-	if err := metaDB.Where("db_name = ?", tenantID).First(&tenant).Error; err != nil {
+	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return err
 	}
 
@@ -168,14 +192,14 @@ func (s *TenantService) UpdateBranding(tenantID string, branding models.TenantBr
 	config.Branding = branding
 
 	configJSON, _ := json.Marshal(config)
-	return metaDB.Model(&tenant).Update("config", string(configJSON)).Error
+	return uDB.Model(&tenant).Update("config", string(configJSON)).Error
 }
 
 // GetBranding returns tenant visual settings
 func (s *TenantService) GetBranding(tenantID string) (*models.TenantBranding, error) {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	var tenant models.Tenant
-	if err := metaDB.Where("db_name = ?", tenantID).First(&tenant).Error; err != nil {
+	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return nil, err
 	}
 
@@ -188,11 +212,27 @@ func (s *TenantService) GetBranding(tenantID string) (*models.TenantBranding, er
 	return &config.Branding, nil
 }
 
+// UpdateBrandingLogo updates the tenant's logo URL
+func (s *TenantService) UpdateBrandingLogo(tenantID string, logoURL string) error {
+	uDB := db.GetDB()
+	var tenant models.Tenant
+	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
+		return err
+	}
+
+	var config models.TenantConfig
+	json.Unmarshal([]byte(tenant.Config), &config)
+	config.Branding.LogoURL = logoURL
+
+	configJSON, _ := json.Marshal(config)
+	return uDB.Model(&tenant).Update("config", string(configJSON)).Error
+}
+
 // GetConfig returns complete tenant configuration (branding + settings)
 func (s *TenantService) GetConfig(tenantID string) (*models.TenantConfig, error) {
-	metaDB := db.GetMetaDB()
+	uDB := db.GetDB()
 	var tenant models.Tenant
-	if err := metaDB.Where("db_name = ?", tenantID).First(&tenant).Error; err != nil {
+	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return nil, err
 	}
 
@@ -212,18 +252,18 @@ func (s *TenantService) GetConfig(tenantID string) (*models.TenantConfig, error)
 // =============== ControlHub Service Methods ===============
 
 // ListClients returns all clients (tenants) from meta DB
-func (s *TenantService) ListClients(metaDB *gorm.DB) ([]models.Tenant, error) {
+func (s *TenantService) ListClients(uDB *gorm.DB) ([]models.Tenant, error) {
 	var tenants []models.Tenant
-	if err := metaDB.Order("created_at DESC").Find(&tenants).Error; err != nil {
+	if err := uDB.Order("created_at DESC").Find(&tenants).Error; err != nil {
 		return nil, err
 	}
 	return tenants, nil
 }
 
 // GetClient returns a single client by ID
-func (s *TenantService) GetClient(metaDB *gorm.DB, id string) (*models.Tenant, error) {
+func (s *TenantService) GetClient(uDB *gorm.DB, id string) (*models.Tenant, error) {
 	var tenant models.Tenant
-	if err := metaDB.First(&tenant, "id = ?", id).Error; err != nil {
+	if err := uDB.First(&tenant, "id = ?", id).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("client not found")
 		}
@@ -233,9 +273,9 @@ func (s *TenantService) GetClient(metaDB *gorm.DB, id string) (*models.Tenant, e
 }
 
 // GetSettings returns client settings
-func (s *TenantService) GetSettings(metaDB *gorm.DB, id string) (*models.TenantSettings, error) {
+func (s *TenantService) GetSettings(uDB *gorm.DB, id string) (*models.TenantSettings, error) {
 	var tenant models.Tenant
-	if err := metaDB.First(&tenant, "id = ?", id).Error; err != nil {
+	if err := uDB.First(&tenant, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 
@@ -248,9 +288,9 @@ func (s *TenantService) GetSettings(metaDB *gorm.DB, id string) (*models.TenantS
 }
 
 // UpdateClientSettings updates client settings
-func (s *TenantService) UpdateClientSettings(metaDB *gorm.DB, id string, settings models.TenantSettings) error {
+func (s *TenantService) UpdateClientSettings(uDB *gorm.DB, id string, settings models.TenantSettings) error {
 	var tenant models.Tenant
-	if err := metaDB.First(&tenant, "id = ?", id).Error; err != nil {
+	if err := uDB.First(&tenant, "id = ?", id).Error; err != nil {
 		return err
 	}
 
@@ -262,5 +302,53 @@ func (s *TenantService) UpdateClientSettings(metaDB *gorm.DB, id string, setting
 	config.Settings = settings
 
 	configJSON, _ := json.Marshal(config)
-	return metaDB.Model(&tenant).Update("config", string(configJSON)).Error
+	return uDB.Model(&tenant).Update("config", string(configJSON)).Error
+}
+
+// GetClientAdmins returns all admin users for a tenant from the unified database
+func (s *TenantService) GetClientAdmins(uDB *gorm.DB, tenantID string) ([]models.User, error) {
+	var admins []models.User
+	if err := uDB.Where("tenant_id = ? AND (role_slug IN ? OR account_type = ?)",
+		tenantID, []string{"super_admin", "admin"}, "admin").
+		Find(&admins).Error; err != nil {
+		return nil, err
+	}
+	return admins, nil
+}
+
+// CreateClientAdmin creates a new admin user in the tenant's partition of the unified database
+func (s *TenantService) CreateClientAdmin(uDB *gorm.DB, tenantID, firstName, lastName, email, password, roleSlug string) (*models.User, error) {
+	if roleSlug != "super_admin" && roleSlug != "admin" {
+		roleSlug = "super_admin"
+	}
+
+	// Hash password
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return nil, err
+	}
+
+	user := &models.User{
+		TenantID:     tenantID,
+		Email:        email,
+		FirstName:    firstName,
+		LastName:     lastName,
+		PasswordHash: string(hashed),
+		RoleSlug:     roleSlug,
+		AccountType:  models.AccountTypeAdmin,
+		IsActive:     true,
+		IsVerified:   true,
+	}
+
+	// Verify role slug is valid
+	var role models.Role
+	if err := uDB.Where("tenant_id = ? AND slug = ?", tenantID, roleSlug).First(&role).Error; err != nil {
+		return nil, errors.New("role not found for slug: " + roleSlug)
+	}
+
+	if err := uDB.Create(user).Error; err != nil {
+		return nil, err
+	}
+
+	return user, nil
 }

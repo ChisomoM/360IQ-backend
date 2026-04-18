@@ -197,7 +197,7 @@ func (s *HRService) CancelLeaveRequest(db *gorm.DB, id uuid.UUID, staffID uuid.U
 // ─── HR Analytics ────────────────────────────────────────────────────────────
 
 // GetAnalytics computes HR analytics from live DB data
-func (s *HRService) GetAnalytics(db *gorm.DB) (*models.HRAnalytics, error) {
+func (s *HRService) GetAnalytics(db *gorm.DB, tenantID string) (*models.HRAnalytics, error) {
 	analytics := &models.HRAnalytics{
 		StaffByDepartment:     []models.DeptHeadcount{},
 		StaffByEmploymentType: []models.EmploymentTypeSplit{},
@@ -209,46 +209,46 @@ func (s *HRService) GetAnalytics(db *gorm.DB) (*models.HRAnalytics, error) {
 	db.Model(&models.User{}).Where("account_type = ?", models.AccountTypeStaff).Count(&analytics.TotalStaff)
 	db.Model(&models.User{}).Where("account_type = ? AND is_active = true", models.AccountTypeStaff).Count(&analytics.ActiveStaff)
 
-	// Headcount by department
+	// Headcount by department - SCOPED to tenant
 	var deptCounts []models.DeptHeadcount
 	db.Raw(`
 		SELECT d.id AS department_id, d.name AS department_name, COUNT(u.id) AS count
 		FROM users u
 		JOIN departments d ON d.id = u.department_id
-		WHERE u.account_type = 'staff' AND u.deleted_at IS NULL
+		WHERE u.account_type = 'staff' AND u.deleted_at IS NULL AND u.tenant_id = ? AND d.tenant_id = ?
 		GROUP BY d.id, d.name
 		ORDER BY count DESC
-	`).Scan(&deptCounts)
+	`, tenantID, tenantID).Scan(&deptCounts)
 	analytics.StaffByDepartment = deptCounts
 
-	// Employment type split from staff_profiles
+	// Employment type split from staff_profiles - SCOPED to tenant
 	var empTypes []models.EmploymentTypeSplit
 	db.Raw(`
 		SELECT employment_type, COUNT(*) AS count
 		FROM staff_profiles
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL AND tenant_id = ?
 		GROUP BY employment_type
-	`).Scan(&empTypes)
+	`, tenantID).Scan(&empTypes)
 	analytics.StaffByEmploymentType = empTypes
 
-	// Leave requests by status
+	// Leave requests by status - SCOPED to tenant
 	var leaveStatuses []models.LeaveStatusCount
 	db.Raw(`
 		SELECT status, COUNT(*) AS count
 		FROM leave_requests
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL AND tenant_id = ?
 		GROUP BY status
-	`).Scan(&leaveStatuses)
+	`, tenantID).Scan(&leaveStatuses)
 	analytics.LeaveByStatus = leaveStatuses
 
-	// Leave requests by type
+	// Leave requests by type - SCOPED to tenant
 	var leaveTypes []models.LeaveTypeCount
 	db.Raw(`
 		SELECT leave_type, COUNT(*) AS count
 		FROM leave_requests
-		WHERE deleted_at IS NULL
+		WHERE deleted_at IS NULL AND tenant_id = ?
 		GROUP BY leave_type
-	`).Scan(&leaveTypes)
+	`, tenantID).Scan(&leaveTypes)
 	analytics.LeaveByType = leaveTypes
 
 	// Contracts expiring in 30 / 60 / 90 days
@@ -328,7 +328,7 @@ func (s *HRService) ApproveApplication(
 	appID uuid.UUID,
 	reviewerID uuid.UUID,
 	tempPassword string,
-	roleID uuid.UUID,
+	roleSlug string,
 	reviewerNotes string,
 ) (*ApproveApplicationResult, error) {
 	if tempPassword == "" {
@@ -370,7 +370,7 @@ func (s *HRService) ApproveApplication(
 			ContactNumber: app.ContactNumber,
 			Position:      app.Position,
 			DepartmentID:  app.DepartmentID,
-			RoleID:        roleID,
+			RoleSlug:      roleSlug,
 			IsActive:      true,
 			IsVerified:    true,
 		}

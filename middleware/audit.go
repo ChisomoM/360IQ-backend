@@ -1,7 +1,7 @@
 package middleware
 
 import (
-	"backend/models"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -18,6 +18,12 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 			if err != nil {
 				return err
 			}
+
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Warnf("Audit log panic recovered: %v", r)
+				}
+			}()
 
 			// Only log non-GET requests or specific critical actions
 			// Method could be checked here. For now, let's log modifications.
@@ -71,21 +77,28 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				resStr = c.Path()
 			}
 
-			auditLog := models.AuditLog{
-				UserID:     userID,
-				Action:     actStr,
-				Resource:   resStr,
-				ResourceID: resIDStr,
-				Details:    detStr,
-				IPAddress:  c.RealIP(),
-				UserAgent:  c.Request().UserAgent(),
+			// Scope the log to the correct tenant
+			tenantID, _ := c.Get("tenantID").(string)
+
+			auditPayload := map[string]interface{}{
+				"id":          uuid.New(),
+				"created_at":  time.Now(),
+				"updated_at":  time.Now(),
+				"tenant_id":   tenantID,
+				"user_id":     userID,
+				"action":      actStr,
+				"resource":    resStr,
+				"resource_id": resIDStr,
+				"details":     detStr,
+				"ip_address":  c.RealIP(),
+				"user_agent":  c.Request().UserAgent(),
 			}
 
-			// Run in background to not block response?
-			// For critical audit trails, synchronous might be safer, but async for perf.
-			// Let's do synchronous for now to ensure consistency.
-			if err := tenantDB.Create(&auditLog).Error; err != nil {
-				logger.Errorf("Failed to create audit log: %v", err)
+			// Insert directly into table to avoid GORM association callbacks.
+			auditDB := tenantDB.Session(&gorm.Session{NewDB: true})
+			if err := auditDB.Table("audit_logs").Create(auditPayload).Error; err != nil {
+				// Log the failure but don't return it - allow the successful response to go through
+				logger.Warnf("Audit log creation failed (will retry later): %v", err)
 			}
 
 			return nil

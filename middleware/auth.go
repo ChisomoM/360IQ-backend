@@ -15,6 +15,10 @@ import (
 func JWTMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
+			if alreadyParsed, _ := c.Get("jwt_pre_parsed").(bool); alreadyParsed {
+				return next(c) // Claims already validated and in context
+			}
+
 			authHeader := c.Request().Header.Get("Authorization")
 			if authHeader == "" {
 				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Missing authorization header"})

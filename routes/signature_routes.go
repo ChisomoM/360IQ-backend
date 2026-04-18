@@ -9,9 +9,9 @@ import (
 
 func (r *Router) setupSignatureRoutes(api *echo.Group, h *handlers.SignatureHandler) {
 	sigs := api.Group("/signatures")
-	sigs.POST("/request", h.RequestSignature, middleware.RequirePermission("request_signature"))
-	sigs.POST("/:id/sign", h.Sign, middleware.RequirePermission("sign_documents"))
-	sigs.POST("/:id/decline", h.Decline, middleware.RequirePermission("sign_documents"))
-	sigs.GET("/my", h.MyRequests, middleware.RequirePermission("sign_documents"))
-	sigs.GET("/document/:docId", h.DocumentRequests, middleware.RequirePermission("view_documents"))
+	sigs.POST("/request", h.RequestSignature, middleware.RequirePermission("documents.sign"))
+	sigs.POST("/:id/sign", h.Sign, middleware.RequirePermission("documents.sign"))
+	sigs.POST("/:id/decline", h.Decline, middleware.RequirePermission("documents.sign"))
+	sigs.GET("/my", h.MyRequests, middleware.RequirePermission("documents.sign"))
+	sigs.GET("/document/:docId", h.DocumentRequests, middleware.RequirePermission("documents.read"))
 }

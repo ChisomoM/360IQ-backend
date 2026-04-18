@@ -18,7 +18,7 @@ const (
 
 // SignatureRequest represents a request for a user to electronically sign a document.
 type SignatureRequest struct {
-	BaseModel
+	TenantBaseModel
 
 	// The document being signed
 	DocumentID uuid.UUID `json:"document_id" gorm:"type:uuid;index;not null"`

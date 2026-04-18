@@ -16,4 +16,5 @@ func (r *Router) setupAIRoutes(api *echo.Group, h *handlers.AIHandler) {
 	// AI group for non-document routes
 	ai := api.Group("/ai")
 	ai.POST("/chat", h.Chat)
+	ai.POST("/predictive-analysis", h.GeneratePredictiveAnalysis)
 }

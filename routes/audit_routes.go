@@ -11,8 +11,8 @@ func (r *Router) setupAuditRoutes(api *echo.Group, h *handlers.AuditHandler) {
 	audit := api.Group("/audit")
 	{
 		// Viewing logs requires permission
-		audit.GET("", h.ListLogs, middleware.RequirePermission("view_audit_logs"))
-		// Creating logs is allowed for any authenticated user
-		audit.POST("", h.CreateLog)
+		audit.GET("", h.ListLogs, middleware.RequirePermission("audit.read"))
+		// Writing logs requires permission to prevent audit log poisoning
+		audit.POST("", h.CreateLog, middleware.RequirePermission("audit.write"))
 	}
 }

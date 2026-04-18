@@ -1,3 +1,4 @@
+#OLD - GETTING PHASED OUT
 version: '3.8'
 
 services:
@@ -8,14 +9,14 @@ services:
     environment:
       POSTGRES_USER: dims_user
       POSTGRES_PASSWORD: ${DB_PASSWORD:-Avec@dimsdevdbpassword@01}
+      POSTGRES_DB: dims_main
       POSTGRES_INITDB_ARGS: "-c max_connections=100"
     ports:
       - "5473:5432"  # Cryptic port
     volumes:
       - postgres_data_dev:/var/lib/postgresql/data
-      - ./docker/init-meta.sql:/docker-entrypoint-initdb.d/01-init.sql
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dims_user"]
+      test: ["CMD-SHELL", "pg_isready -U dims_user -d dims_main"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -42,14 +43,9 @@ services:
       APP_PORT: 8032
       ENV: development
       
-      # Meta database configuration (primary)
-      META_DB_NAME: dims_meta
-      DEFAULT_TENANT_ID: dims_meta
+      # Tenant database configuration (unified)
       
-      # Legacy tenant DB names (optional - for backward compat, tenants auto-discover from meta DB)
-      # TENANT_DB_NAMES: # Commented out; auto-discovery from meta DB enabled
-      
-      # ControlHub SuperAdmin (optional - uses default if not set)
+      # ControlHub SuperAdmin (optional)
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-ControlHub@123}
       
       # MinIO

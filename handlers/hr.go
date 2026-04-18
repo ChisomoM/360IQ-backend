@@ -143,14 +143,15 @@ func (h *HRHandler) ListLeaveRequests(c echo.Context) error {
 	// Staff not holding hr.leave.manage can only see their own requests
 	actor, _ := c.Get("user").(*models.User)
 	if actor != nil {
-		hasManage := false
-		for _, p := range actor.Role.Permissions {
-			if p.Code == "hr.leave.manage" {
-				hasManage = true
-				break
+		tenantDB, ok := c.Get("db").(*gorm.DB)
+		tenantID, _ := c.Get("tenantID").(string)
+		if ok && tenantDB != nil {
+			rbacSvc := services.NewRBACService()
+			hasPerm, _ := rbacSvc.HasPermission(tenantDB, tenantID, actor.ID, "hr.leave.manage")
+			if !hasPerm {
+				filters["staff_id"] = actor.ID.String()
 			}
-		}
-		if !hasManage {
+		} else {
 			filters["staff_id"] = actor.ID.String()
 		}
 	}
@@ -289,14 +290,16 @@ func (h *HRHandler) GetAnalytics(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
 	}
 
-	analytics, err := h.hrService.GetAnalytics(tenantDB)
+	tenantID, _ := c.Get("tenantID").(string)
+	analytics, err := h.hrService.GetAnalytics(tenantDB, tenantID)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Failed to compute HR analytics"))
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch HR analytics"))
 	}
+
 	return c.JSON(http.StatusOK, response.Success(analytics))
 }
 
-// SearchUsers handles GET /api/v1/hr/users/search?q=... — lightweight user lookup for linking accounts
+// SearchUsers handles searching for users by name or email
 func (h *HRHandler) SearchUsers(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
@@ -395,9 +398,9 @@ func (h *HRHandler) ApproveApplication(c echo.Context) error {
 	reviewerID, _ := uuid.Parse(userIDStr)
 
 	var body struct {
-		TempPassword  string    `json:"temp_password"`
-		RoleID        uuid.UUID `json:"role_id"`
-		ReviewerNotes string    `json:"reviewer_notes"`
+		TempPassword  string `json:"temp_password"`
+		RoleSlug      string `json:"role_slug"`
+		ReviewerNotes string `json:"reviewer_notes"`
 	}
 	if err := c.Bind(&body); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
@@ -405,16 +408,12 @@ func (h *HRHandler) ApproveApplication(c echo.Context) error {
 	if body.TempPassword == "" {
 		return c.JSON(http.StatusBadRequest, response.Error("temp_password is required"))
 	}
-	if body.RoleID == uuid.Nil {
-		// Default to hr_officer role lookup if no role provided
-		var role models.Role
-		if err := tenantDB.Where("name = ?", "hr_officer").First(&role).Error; err != nil {
-			return c.JSON(http.StatusBadRequest, response.Error("role_id is required"))
-		}
-		body.RoleID = role.ID
+	if body.RoleSlug == "" {
+		// Default to user role if no role provided
+		body.RoleSlug = "user"
 	}
 
-	result, err := h.hrService.ApproveApplication(tenantDB, id, reviewerID, body.TempPassword, body.RoleID, body.ReviewerNotes)
+	result, err := h.hrService.ApproveApplication(tenantDB, id, reviewerID, body.TempPassword, body.RoleSlug, body.ReviewerNotes)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
 	}

@@ -19,7 +19,11 @@ import (
 	"go.uber.org/zap"
 )
 
+// Global startup time for diagnostics
+var serverStartTime time.Time
+
 func main() {
+	serverStartTime = time.Now()
 	// Initialize structured logger
 	logger, err := zap.NewProduction()
 	if err != nil {
@@ -90,34 +94,31 @@ func main() {
 	// Initialize Auth Components
 	pdfService := services.NewPDFService()
 	documentService := services.NewDocumentService()
-	approvalService := services.NewApprovalService()
-	userService := services.NewUserService(approvalService)
-	// appService := services.NewApplicationService(emailService, approvalService)
+	userService := services.NewUserService()
 
-	authService := services.NewAuthService(cfg, emailService, uploadService, approvalService, sugar)
+	authService := services.NewAuthService(cfg, emailService, uploadService, sugar)
 	authHandler := handlers.NewAuthHandler(authService, userService, sugar)
 	userHandler := handlers.NewUserHandler(userService, pdfService)
 
 	documentHandler := handlers.NewDocumentHandler(documentService, uploadService)
 	deptService := services.NewDepartmentService()
 	deptHandler := handlers.NewDepartmentHandler(deptService)
-	approvalHandler := handlers.NewApprovalHandler(approvalService)
 
 	roleService := services.NewRoleService()
 	roleHandler := handlers.NewRoleHandler(roleService)
 
-	paymentService := services.NewPaymentService()
-	paymentHandler := handlers.NewPaymentHandler(paymentService)
-
-	wfService := services.NewWorkflowService()
+	wfService := services.NewWorkflowService(emailService)
 	wfHandler := handlers.NewWorkflowHandler(wfService)
 
 	analyticsService := services.NewAnalyticsService()
 	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
 
+	dashboardService := services.NewDashboardService()
+	dashboardHandler := handlers.NewDashboardHandler(dashboardService)
+
 	tenantService := services.NewTenantService(cfg, sugar)
 	AvecAdminService := services.NewAvecAdminService(cfg, sugar)
-	tenantHandler := handlers.NewTenantHandler(tenantService, AvecAdminService)
+	tenantHandler := handlers.NewTenantHandler(tenantService, AvecAdminService, uploadService)
 
 	auditHandler := handlers.NewAuditHandler()
 
@@ -143,6 +144,30 @@ func main() {
 	hrService := services.NewHRService()
 	hrHandler := handlers.NewHRHandler(hrService)
 
+	// RBAC Redesign Services and Handlers
+	rbacService := services.NewRBACService()
+	permissionService := services.NewPermissionService()
+	userOverrideService := services.NewUserOverrideService()
+	userDepartmentService := services.NewUserDepartmentService()
+	makerCheckerService := services.NewMakerCheckerService()
+	adminUserService := services.NewAdminUserService(rbacService)
+
+	rbacHandler := handlers.NewRBACHandler(rbacService, permissionService)
+	permissionHandler := handlers.NewPermissionHandler(permissionService)
+	userOverrideHandler := handlers.NewUserOverrideHandler(userOverrideService, permissionService)
+	userDepartmentHandler := handlers.NewUserDepartmentHandler(userDepartmentService)
+	adminUserHandler := handlers.NewAdminUserHandler(adminUserService, rbacService)
+	makerCheckerHandler := handlers.NewMakerCheckerHandler(makerCheckerService)
+
+	// Google Calendar OAuth and Chat Services
+	googleOAuthService := services.NewGoogleOAuthService(cfg, sugar)
+	googleCalendarClient := clients.NewGoogleCalendarClient(googleOAuthService.GetOAuth2Config(), sugar)
+	chatService := services.NewChatService(documentService, aiService, extractionService, googleOAuthService, googleCalendarClient, sugar)
+
+	// Handlers for Google Calendar and Chat
+	calendarOAuthHandler := handlers.NewCalendarOAuthHandler(googleOAuthService, sugar)
+	chatHandler := handlers.NewChatHandler(chatService, sugar)
+
 	// Prevent unused variable error until handlers are implemented
 	_ = uploadService
 	_ = emailService
@@ -165,17 +190,37 @@ func main() {
 	e.HideBanner = true
 	// e.Logger = echo.WrapLogger(logger) // Not available in v4, and we use Zap middleware anyway
 
-	// Initialize Router
+	// Initialize Router and set startup time for diagnostics
+	routes.SetStartupTime(serverStartTime)
 	router := routes.NewRouter(e, cfg, sugar)
-	router.Setup(authHandler, userHandler, documentHandler, approvalHandler, roleHandler, analyticsHandler, tenantHandler, auditHandler, paymentHandler, deptHandler, wfHandler, aiHandler, signatureHandler, hrHandler)
+	router.Setup(
+		authHandler,
+		userHandler,
+		documentHandler,
+		roleHandler,
+		analyticsHandler,
+		tenantHandler,
+		auditHandler,
+		deptHandler,
+		wfHandler,
+		aiHandler,
+		signatureHandler,
+		hrHandler,
+		dashboardHandler,
+		// RBAC Redesign Handlers
+		rbacHandler,
+		permissionHandler,
+		userOverrideHandler,
+		userDepartmentHandler,
+		adminUserHandler,
+		makerCheckerHandler,
+		// AI Chat & Calendar Handlers
+		chatHandler,
+		calendarOAuthHandler,
+	)
 
 	// Graceful shutdown
 	go func() {
-		// Log all registered routes for debugging
-		// for _, r := range e.Routes() {
-		// 	sugar.Infof("Route Registered: %s \n %s", r.Method, r.Path)
-		// }
-
 		if err := e.Start(":" + cfg.Port); err != nil {
 			sugar.Errorf("Server failed to start: %v", err)
 		}

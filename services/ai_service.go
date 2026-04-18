@@ -193,6 +193,60 @@ Be concise, helpful, and professional. If you don't know something, say so hones
 	return strings.TrimSpace(response), nil
 }
 
+// ChatWithDocument handles conversational AI requests with a specific document's content as context.
+// The AI can ask clarifying questions, provide insights, and engage naturally with the document.
+func (s *AIService) ChatWithDocument(ctx context.Context, userMessage string, docTitle string, docType string, docContent string, conversationHistory []map[string]string) (string, error) {
+	// Build system prompt that includes document awareness
+	systemPrompt := fmt.Sprintf(`You are a helpful document analysis assistant for a university document management system (DIMS).
+You are currently analyzing and discussing the following document:
+
+Document Title: %s
+Document Type: %s
+
+You should:
+- Use the document content to inform your responses
+- Ask clarifying questions if a user's question is ambiguous
+- Provide specific examples or excerpts from the document when relevant
+- Discuss document content naturally and conversationally
+- Explain context, details, and implications found in the document
+- Support follow-up questions that build on previous points
+- When referencing information from the document, clearly indicate where it comes from (e.g., "According to the document..." or "The document states...")
+
+Be helpful, clear, and professional. If information isn't in the document, say so honestly.`, docTitle, docType)
+
+	// Build document context that will be included in the prompt
+	docContext := fmt.Sprintf(`\n\n--- DOCUMENT CONTENT ---\nTitle: %s\nType: %s\n\nContent:\n%s\n--- END DOCUMENT ---`, docTitle, docType, truncateText(docContent))
+
+	// Build conversation history as context
+	historyContext := ""
+	if len(conversationHistory) > 0 {
+		historyContext = "\n\n--- CONVERSATION HISTORY ---\n"
+		for _, msg := range conversationHistory {
+			role := msg["role"]
+			content := msg["content"]
+			// Capitalize role name properly
+			roleLabel := role
+			if role == "user" {
+				roleLabel = "User"
+			} else if role == "assistant" {
+				roleLabel = "Assistant"
+			}
+			historyContext += fmt.Sprintf("%s: %s\n", roleLabel, content)
+		}
+		historyContext += "--- END HISTORY ---"
+	}
+
+	// Combine everything into the final prompt
+	prompt := systemPrompt + docContext + historyContext + fmt.Sprintf("\n\nUser: %s", userMessage)
+
+	response, err := s.client.Complete(ctx, prompt)
+	if err != nil {
+		return "", fmt.Errorf("AI chat with document: %w", err)
+	}
+
+	return strings.TrimSpace(response), nil
+}
+
 // extractJSON strips markdown code fences that some models wrap JSON responses in.
 func extractJSON(raw string) string {
 	raw = strings.TrimSpace(raw)
@@ -203,4 +257,63 @@ func extractJSON(raw string) string {
 		}
 	}
 	return strings.TrimSpace(raw)
+}
+
+// PredictiveAnalysisResult holds the structured result of a predictive analysis operation.
+type PredictiveAnalysisResult struct {
+	Summary              string                 `json:"summary"`
+	KeyPredictions       []string               `json:"key_predictions"`
+	AnomaliesAndRisks    []string               `json:"anomalies_and_risks"`
+	Recommendations      []string               `json:"recommendations"`
+	ConfidenceIndicators map[string]interface{} `json:"confidence_indicators,omitempty"`
+}
+
+// GeneratePredictiveAnalysis asks the AI to analyze chart data and generate predictive insights.
+func (s *AIService) GeneratePredictiveAnalysis(ctx context.Context, chartDataSummary, documentInfo, metricsContext string) (*PredictiveAnalysisResult, error) {
+	prompt := fmt.Sprintf(`You are a data analytics and business intelligence expert. Based on the following chart/spreadsheet data from a document management system, analyze patterns and generate predictive insights.
+
+Return ONLY a valid JSON object with these exact fields:
+- "summary": a concise 2-3 sentence summary of the data and key trends identified
+- "key_predictions": an array of 3-5 specific predictions based on identified patterns and trends (e.g., "document volume expected to increase by 15-20%% next quarter")
+- "anomalies_and_risks": an array of 2-4 potential anomalies, outliers, or risk factors to watch
+- "recommendations": an array of 2-4 actionable recommendations based on the analysis
+- "confidence_indicators": an object with fields like "data_quality": "high|medium|low", "predictability": "high|medium|low", "sample_size": "adequate|limited"
+
+Rules:
+- Return raw JSON only. No markdown fences, no extra text.
+- Base predictions on actual data trends, not assumptions.
+- Confidence indicators should reflect the reliability of your predictions.
+- For anomalies, include potential causes.
+- Do not identify yourself or mention what model you are.
+- Use actual numbers and percentages where possible.
+
+Document Information:
+%s
+
+Metrics & Context:
+%s
+
+Chart Data Summary:
+%s`, documentInfo, metricsContext, chartDataSummary)
+
+	raw, err := s.client.Complete(ctx, prompt)
+	if err != nil {
+		return nil, fmt.Errorf("AI predictive analysis: %w", err)
+	}
+
+	var result PredictiveAnalysisResult
+	if err := json.Unmarshal([]byte(extractJSON(raw)), &result); err != nil {
+		// Graceful fallback: return the raw text as summary
+		return &PredictiveAnalysisResult{
+			Summary:           raw,
+			KeyPredictions:    []string{},
+			AnomaliesAndRisks: []string{},
+			Recommendations:   []string{},
+			ConfidenceIndicators: map[string]interface{}{
+				"data_quality":  "unknown",
+				"predictability": "unknown",
+			},
+		}, nil
+	}
+	return &result, nil
 }

@@ -118,7 +118,7 @@ Requires: `request_ai_insights` permission
 
 ## AI Configuration
 Uses **Gemini 2.5 Flash** by default (via `.env` `AI_PROVIDER=gemini`).
-Fallback: OpenAI GPT-4o-mini if Gemini unavailable.
+AI service uses Claude as primary provider with Gemini automatic fallback.
 
 Supported file types: `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`
 Max input: 12,000 characters (auto-truncated)

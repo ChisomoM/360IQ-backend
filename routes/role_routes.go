@@ -8,15 +8,15 @@ import (
 )
 
 func (r *Router) setupRoleRoutes(api *echo.Group, h *handlers.RoleHandler) {
-	roles := api.Group("/roles", middleware.GlobalOnly())
+	roles := api.Group("/roles")
 	{
-		roles.GET("", h.ListRoles)
-		roles.GET("/:id", h.GetRole)
-		roles.POST("", h.CreateRole)
+		roles.GET("", h.ListRoles, middleware.RequirePermission("roles.read"))
+		roles.GET("/:id", h.GetRole, middleware.RequirePermission("roles.read"))
+		roles.POST("", h.CreateRole, middleware.RequirePermission("roles.manage"))
 	}
 
-	permissions := api.Group("/permissions", middleware.GlobalOnly())
+	permissions := api.Group("/permissions")
 	{
-		permissions.GET("", h.ListPermissions)
+		permissions.GET("", h.ListPermissions, middleware.RequirePermission("permissions.read"))
 	}
 }

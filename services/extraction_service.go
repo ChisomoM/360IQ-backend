@@ -168,6 +168,32 @@ func extractXLSX(data []byte) (string, error) {
 	return "", nil
 }
 
+// ParseFormattedNumber attempts to parse a string into a float64, handling common
+// Excel/CSV number formats like comma separators, currency symbols, and percentages.
+func ParseFormattedNumber(s string) (float64, error) {
+	if s == "" {
+		return 0, fmt.Errorf("empty string")
+	}
+
+	// Remove common formatting characters
+	cleaned := strings.TrimSpace(s)
+	cleaned = strings.ReplaceAll(cleaned, ",", "")     // Remove comma separators
+	cleaned = strings.ReplaceAll(cleaned, "$", "")     // Remove dollar signs
+	cleaned = strings.ReplaceAll(cleaned, "€", "")     // Remove euro signs
+	cleaned = strings.ReplaceAll(cleaned, "£", "")     // Remove pound signs
+	cleaned = strings.ReplaceAll(cleaned, "¥", "")     // Remove yen signs
+	cleaned = strings.ReplaceAll(cleaned, "%", "")     // Remove percentage signs
+	cleaned = strings.TrimSpace(cleaned)
+
+	// Handle parentheses for negative numbers (accounting format)
+	if strings.HasPrefix(cleaned, "(") && strings.HasSuffix(cleaned, ")") {
+		cleaned = "-" + cleaned[1:len(cleaned)-1]
+	}
+
+	// Parse the cleaned string
+	return strconv.ParseFloat(cleaned, 64)
+}
+
 // ─── Structured table extraction ────────────────────────────────────────────
 
 // ExtractTableData fetches a spreadsheet from MinIO and returns structured
@@ -250,7 +276,7 @@ func extractXLSXTableData(data []byte) (*SpreadsheetData, error) {
 					cell = strings.TrimSpace(row[i])
 				}
 				if kinds[i] == ColumnNumeric {
-					if v, err := strconv.ParseFloat(cell, 64); err == nil {
+					if v, err := ParseFormattedNumber(cell); err == nil {
 						parsed[i] = v
 					} else {
 						parsed[i] = nil
@@ -306,7 +332,7 @@ func extractCSVTableData(data []byte) (*SpreadsheetData, error) {
 				cell = strings.TrimSpace(row[i])
 			}
 			if kinds[i] == ColumnNumeric {
-				if v, err := strconv.ParseFloat(cell, 64); err == nil {
+				if v, err := ParseFormattedNumber(cell); err == nil {
 					parsed[i] = v
 				} else {
 					parsed[i] = nil
@@ -463,7 +489,7 @@ func inferColumnKinds(headers []string, rows [][]string) []ColumnKind {
 				continue
 			}
 			totalCount++
-			if _, err := strconv.ParseFloat(cell, 64); err == nil {
+			if _, err := ParseFormattedNumber(cell); err == nil {
 				numericCount++
 			}
 		}

@@ -13,20 +13,18 @@ import (
 )
 
 type AuthService struct {
-	cfg             *config.Config
-	emailService    *EmailService
-	uploadService   *UploadService
-	approvalService *ApprovalService
-	logger          *zap.SugaredLogger
+	cfg           *config.Config
+	emailService  *EmailService
+	uploadService *UploadService
+	logger        *zap.SugaredLogger
 }
 
-func NewAuthService(cfg *config.Config, emailService *EmailService, uploadService *UploadService, approvalService *ApprovalService, logger *zap.SugaredLogger) *AuthService {
+func NewAuthService(cfg *config.Config, emailService *EmailService, uploadService *UploadService, logger *zap.SugaredLogger) *AuthService {
 	return &AuthService{
-		cfg:             cfg,
-		emailService:    emailService,
-		uploadService:   uploadService,
-		approvalService: approvalService,
-		logger:          logger,
+		cfg:           cfg,
+		emailService:  emailService,
+		uploadService: uploadService,
+		logger:        logger,
 	}
 }
 
@@ -43,7 +41,7 @@ type LoginResponse struct {
 }
 
 // Login authenticates a user by email or phone
-func (s *AuthService) Login(db *gorm.DB, req LoginRequest, tenantID string) (*LoginResponse, error) {
+func (s *AuthService) Login(db *gorm.DB, req LoginRequest) (*LoginResponse, error) {
 	var user models.User
 
 	// Find user by Email
@@ -73,8 +71,8 @@ func (s *AuthService) Login(db *gorm.DB, req LoginRequest, tenantID string) (*Lo
 
 	s.logger.Infof("[AuthService] Login successful for user: %s", user.Email)
 
-	// Generate Token
-	token, err := s.generateJWT(&user, tenantID)
+	// Generate Token using user's TenantID
+	token, err := s.generateJWT(&user, user.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +87,8 @@ func (s *AuthService) generateJWT(user *models.User, tenantID string) (string, e
 	claims := jwt.MapClaims{
 		"sub":       user.ID.String(),
 		"email":     user.Email,
-		"role":      user.Role.Name,
-		"level":     user.Role.Level,
-		"tenant_id": tenantID,                                  // ✅ Added tenant_id
+		"role_slug": user.RoleSlug, // RBAC redesign uses role_slug
+		"tenant_id": tenantID,
 		"exp":       time.Now().Add(time.Hour * 24 * 7).Unix(), // 7 days
 	}
 

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"backend/db"
 	"backend/pkg/response"
 	"backend/services"
 	"net/http"
@@ -33,16 +34,11 @@ func (h *AuthHandler) Login(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request payload"))
 	}
 
-	// Get Tenant DB
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, map[string]string{"error": "Database connection error"})
-	}
+	// For login, we use the unscoped DB to find users across all tenants
+	// Users are global and not tenant-scoped until after authentication
+	unscopedDB := db.GetDB().Session(&gorm.Session{NewDB: true})
 
-	// Get Tenant ID from context
-	tenantID := c.Get("tenantID").(string)
-
-	resp, err := h.authService.Login(tenantDB, req, tenantID)
+	resp, err := h.authService.Login(unscopedDB, req)
 	if err != nil {
 		h.logger.Warnf("[AuthHandler] Login failed for %s: %v", req.Identifier, err)
 		return c.JSON(http.StatusUnauthorized, response.Error(err.Error()))

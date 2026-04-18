@@ -4,7 +4,6 @@ import (
 	"backend/models"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -19,6 +18,18 @@ func NewDocumentService() *DocumentService {
 
 // CreateDocument creates a new document record in the database
 func (s *DocumentService) CreateDocument(db *gorm.DB, doc *models.Document) error {
+	if doc.TenantID == "" {
+		if tenantVal, ok := db.Get("tenant_id"); ok {
+			if tenantID, ok := tenantVal.(string); ok {
+				doc.TenantID = tenantID
+			}
+		}
+	}
+
+	if doc.TenantID == "" {
+		return errors.New("document tenant_id is required")
+	}
+
 	if doc.OwnerID == uuid.Nil {
 		return errors.New("document owner is required")
 	}
@@ -61,7 +72,11 @@ func (s *DocumentService) ListDocuments(db *gorm.DB, tenantID string, filters ma
 
 	// Apply basic filters
 	if deptID, ok := filters["department_id"]; ok && deptID != "" {
-		query = query.Where("department_id = ?", deptID)
+		// Use the join table so documents shared to multiple departments are included.
+		query = query.Where(
+			"EXISTS (SELECT 1 FROM document_departments dd WHERE dd.document_id = documents.id AND dd.department_id = ? AND dd.deleted_at IS NULL)",
+			deptID,
+		)
 	}
 	if docType, ok := filters["document_type"]; ok && docType != "" {
 		query = query.Where("document_type = ?", docType)
@@ -102,6 +117,36 @@ func (s *DocumentService) ArchiveDocument(db *gorm.DB, id uuid.UUID) error {
 func (s *DocumentService) DeleteDocument(db *gorm.DB, id uuid.UUID) error {
 	// GORM handles soft delete automatically since BaseModel has DeletedAt
 	return db.Delete(&models.Document{}, id).Error
+}
+
+// SetDocumentDepartments atomically replaces the department associations for a document.
+// departmentIDs is the full desired set; primaryID must be one of them (or uuid.Nil for none).
+// The documents.department_id column is kept in sync with the primary for backward compatibility.
+func (s *DocumentService) SetDocumentDepartments(db *gorm.DB, tenantID string, docID uuid.UUID, departmentIDs []uuid.UUID, primaryID uuid.UUID) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// Soft-delete existing rows via GORM (deleted_at is set by the model)
+		if err := tx.Where("document_id = ?", docID).Delete(&models.DocumentDepartment{}).Error; err != nil {
+			return err
+		}
+
+		for _, deptID := range departmentIDs {
+			dd := models.DocumentDepartment{
+				TenantBaseModel: models.TenantBaseModel{TenantID: tenantID},
+				DocumentID:      docID,
+				DepartmentID:    deptID,
+				IsPrimary:       deptID == primaryID,
+			}
+			if err := tx.Create(&dd).Error; err != nil {
+				return err
+			}
+		}
+
+		// Keep documents.department_id in sync with the primary for backward compatibility.
+		if primaryID != uuid.Nil {
+			return tx.Model(&models.Document{}).Where("id = ?", docID).Update("department_id", primaryID).Error
+		}
+		return tx.Model(&models.Document{}).Where("id = ?", docID).Update("department_id", nil).Error
+	})
 }
 
 // CreateVersion adds a new version for an existing document
@@ -146,44 +191,9 @@ func (s *DocumentService) LogAccess(db *gorm.DB, log *models.DocumentAccessLog) 
 // GetAccessLogs retrieves logs for a specific document
 func (s *DocumentService) GetAccessLogs(db *gorm.DB, docID uuid.UUID) ([]models.DocumentAccessLog, error) {
 	var logs []models.DocumentAccessLog
-	if err := db.Where("document_id = ?", docID).Order("created_at desc").Preload("User").Find(&logs).Error; err != nil {
+	if err := db.Model(&models.DocumentAccessLog{}).Where("document_id = ?", docID).Order("created_at desc").Preload("User").Find(&logs).Error; err != nil {
 		return nil, err
 	}
 	return logs, nil
 }
 
-// =============================================
-// LEGACY METHODS (Kept for backward compatibility)
-// =============================================
-
-// ReviewDocument updates the status of a specific document review (legacy)
-func (s *DocumentService) ReviewDocument(db *gorm.DB, userID uuid.UUID, docType, status, comments string, reviewerID uuid.UUID) error {
-	now := time.Now()
-	review := models.DocumentReview{
-		UserID:       userID,
-		DocumentType: docType,
-		Status:       status,
-		Comments:     comments,
-		ReviewerID:   reviewerID,
-		ReviewedAt:   &now,
-	}
-
-	// Use Upsert logic based on UserID and DocumentType
-	var existing models.DocumentReview
-	if err := db.Where("user_id = ? AND document_type = ?", userID, docType).First(&existing).Error; err == nil {
-		// Update existing
-		return db.Model(&existing).Updates(review).Error
-	}
-
-	// Create new
-	return db.Create(&review).Error
-}
-
-// GetUserDocumentReviews returns all document reviews for a user (legacy)
-func (s *DocumentService) GetUserDocumentReviews(db *gorm.DB, userID uuid.UUID) ([]models.DocumentReview, error) {
-	var reviews []models.DocumentReview
-	if err := db.Where("user_id = ?", userID).Find(&reviews).Error; err != nil {
-		return nil, err
-	}
-	return reviews, nil
-}

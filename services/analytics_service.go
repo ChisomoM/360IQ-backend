@@ -14,19 +14,25 @@ func NewAnalyticsService() *AnalyticsService {
 	return &AnalyticsService{}
 }
 
-// scopeDocumentQuery restricts to the actor's department when they are not a global user.
+// scopeDocumentQuery restricts to the actor's primary department when they are not a global user.
+// Uses the document_departments join table (is_primary = true) as the canonical attribution.
 func scopeDocumentQuery(query *gorm.DB, actor *models.User) *gorm.DB {
-	if actor.Role.Level == "global" {
+	// Super admins and admins have global access
+	if actor.RoleSlug == "super_admin" || actor.RoleSlug == "admin" {
 		return query
 	}
+	// Regular users are scoped to their primary department
 	if actor.DepartmentID != nil {
-		return query.Where("documents.department_id = ?", actor.DepartmentID)
+		return query.Where(
+			"EXISTS (SELECT 1 FROM document_departments dd WHERE dd.document_id = documents.id AND dd.department_id = ? AND dd.is_primary = true AND dd.deleted_at IS NULL)",
+			actor.DepartmentID,
+		)
 	}
 	return query
 }
 
 // GetDashboardStats returns aggregated document analytics.
-func (s *AnalyticsService) GetDashboardStats(db *gorm.DB, actor *models.User) (*models.DocDashboardStats, error) {
+func (s *AnalyticsService) GetDashboardStats(db *gorm.DB, tenantID string, actor *models.User) (*models.DocDashboardStats, error) {
 	stats := &models.DocDashboardStats{}
 
 	base := db.Model(&models.Document{}).Where("status != ?", "deleted")
@@ -82,7 +88,7 @@ func (s *AnalyticsService) GetDashboardStats(db *gorm.DB, actor *models.User) (*
 		})
 	}
 
-	// ── By Department ─────────────────────────────────────────────────────────
+	// ── By Department (primary attribution via document_departments) ───────────
 	var deptRows []struct {
 		DepartmentID   string `gorm:"column:department_id"`
 		DepartmentName string `gorm:"column:department_name"`
@@ -92,7 +98,9 @@ func (s *AnalyticsService) GetDashboardStats(db *gorm.DB, actor *models.User) (*
 	}
 	db.Model(&models.Document{}).
 		Where("documents.status != ?", "deleted").
-		Joins("LEFT JOIN departments ON departments.id = documents.department_id").
+		Where("documents.tenant_id = ?", tenantID).
+		Joins("JOIN document_departments dd ON dd.document_id = documents.id AND dd.is_primary = true AND dd.deleted_at IS NULL").
+		Joins("JOIN departments ON departments.id = dd.department_id AND departments.tenant_id = ?", tenantID).
 		Select("departments.id::text as department_id, departments.name as department_name, count(*) as total_documents, sum(case when documents.visibility_level = 'restricted' then 1 else 0 end) as restricted, sum(case when documents.visibility_level = 'public' then 1 else 0 end) as public").
 		Group("departments.id, departments.name").
 		Scan(&deptRows)
@@ -109,20 +117,20 @@ func (s *AnalyticsService) GetDashboardStats(db *gorm.DB, actor *models.User) (*
 		})
 	}
 
-	// ── Workflow Stats ────────────────────────────────────────────────────────
-	db.Model(&models.DocumentWorkflow{}).Count(&stats.WorkflowStats.Total)
-	db.Model(&models.DocumentWorkflow{}).Where("status = ?", "pending").Count(&stats.WorkflowStats.Pending)
-	db.Model(&models.DocumentWorkflow{}).Where("status = ?", "approved").Count(&stats.WorkflowStats.Approved)
-	db.Model(&models.DocumentWorkflow{}).Where("status = ?", "rejected").Count(&stats.WorkflowStats.Rejected)
+	// ── Workflow Stats (scoped to tenant) ────────────────────────────────────
+	db.Model(&models.DocumentWorkflow{}).Where("tenant_id = ?", tenantID).Count(&stats.WorkflowStats.Total)
+	db.Model(&models.DocumentWorkflow{}).Where("tenant_id = ? AND status = ?", tenantID, "pending").Count(&stats.WorkflowStats.Pending)
+	db.Model(&models.DocumentWorkflow{}).Where("tenant_id = ? AND status = ?", tenantID, "approved").Count(&stats.WorkflowStats.Approved)
+	db.Model(&models.DocumentWorkflow{}).Where("tenant_id = ? AND status = ?", tenantID, "rejected").Count(&stats.WorkflowStats.Rejected)
 	if stats.WorkflowStats.Total > 0 {
 		stats.WorkflowStats.CompletionRate = float64(stats.WorkflowStats.Approved) / float64(stats.WorkflowStats.Total) * 100
 	}
 
-	// ── Signature Stats ───────────────────────────────────────────────────────
-	db.Model(&models.SignatureRequest{}).Count(&stats.SignatureStats.Total)
-	db.Model(&models.SignatureRequest{}).Where("status = ?", "pending").Count(&stats.SignatureStats.Pending)
-	db.Model(&models.SignatureRequest{}).Where("status = ?", "signed").Count(&stats.SignatureStats.Signed)
-	db.Model(&models.SignatureRequest{}).Where("status = ?", "declined").Count(&stats.SignatureStats.Declined)
+	// ── Signature Stats (scoped to tenant) ───────────────────────────────────
+	db.Model(&models.SignatureRequest{}).Where("tenant_id = ?", tenantID).Count(&stats.SignatureStats.Total)
+	db.Model(&models.SignatureRequest{}).Where("tenant_id = ? AND status = ?", tenantID, "pending").Count(&stats.SignatureStats.Pending)
+	db.Model(&models.SignatureRequest{}).Where("tenant_id = ? AND status = ?", tenantID, "signed").Count(&stats.SignatureStats.Signed)
+	db.Model(&models.SignatureRequest{}).Where("tenant_id = ? AND status = ?", tenantID, "declined").Count(&stats.SignatureStats.Declined)
 
 	// ── Top Uploaders (top 10) ────────────────────────────────────────────────
 	var uploaderRows []struct {
@@ -160,7 +168,10 @@ func (s *AnalyticsService) GetDocumentList(db *gorm.DB, actor *models.User, filt
 
 	if filters != nil {
 		if filters.DepartmentID != nil {
-			query = query.Where("documents.department_id = ?", *filters.DepartmentID)
+			query = query.Where(
+				"EXISTS (SELECT 1 FROM document_departments dd WHERE dd.document_id = documents.id AND dd.department_id = ? AND dd.deleted_at IS NULL)",
+				*filters.DepartmentID,
+			)
 		}
 		if filters.StartDate != nil {
 			query = query.Where("documents.created_at >= ?", *filters.StartDate)
@@ -181,106 +192,6 @@ func (s *AnalyticsService) GetDocumentList(db *gorm.DB, actor *models.User, filt
 		return nil, fmt.Errorf("failed to fetch documents: %w", err)
 	}
 	return docs, nil
-}
-
-// GetMembershipStats returns legacy membership-level analytics for regional governance dashboards.
-func (s *AnalyticsService) GetMembershipStats(db *gorm.DB, actor *models.User) (*models.DashboardStats, error) {
-	var stats models.DashboardStats
-	stats.StatusCounts = make(map[string]int64)
-
-	// Base User Query
-	userQuery := db.Model(&models.User{})
-
-	// 1. Total & Status Counts
-	userQuery.Count(&stats.TotalUsers)
-
-	var activeCount, inactiveCount int64
-	userQuery.Where("is_active = ?", true).Count(&activeCount)
-	userQuery.Where("is_active = ?", false).Count(&inactiveCount)
-	stats.StatusCounts["active"] = activeCount
-	stats.StatusCounts["inactive"] = inactiveCount
-
-	// 2. Demographics - Gender
-	stats.Demographics.GenderSplit = make(map[string]int64)
-	var genderResults []struct {
-		Gender string
-		Count  int64
-	}
-	userQuery.Select("gender, count(*) as count").Group("gender").Scan(&genderResults)
-	for _, r := range genderResults {
-		if r.Gender == "" {
-			stats.Demographics.GenderSplit["Unknown"] = r.Count
-		} else {
-			stats.Demographics.GenderSplit[r.Gender] = r.Count
-		}
-	}
-
-	// 3. Demographics - Age Groups
-	stats.Demographics.AgeGroups = make(map[string]int64)
-	// Simple buckets
-	buckets := []struct {
-		Label string
-		Min   int
-		Max   int
-	}{
-		{"18-25", 18, 25},
-		{"26-35", 26, 35},
-		{"36-45", 36, 45},
-		{"46-55", 46, 55},
-		{"56+", 56, 150},
-	}
-
-	now := time.Now()
-	for _, b := range buckets {
-		minDate := now.AddDate(-b.Max-1, 0, 0)
-		maxDate := now.AddDate(-b.Min, 0, 0)
-		var count int64
-		userQuery.Where("date_of_birth > ? AND date_of_birth <= ?", minDate, maxDate).Count(&count)
-		stats.Demographics.AgeGroups[b.Label] = count
-	}
-
-	// 4. Professionals - Salary Scale
-	stats.Professionals.SalaryScales = make(map[string]int64)
-	var salaryResults []struct {
-		SalaryScale string
-		Count       int64
-	}
-	userQuery.Select("salary_scale, count(*) as count").Group("salary_scale").Scan(&salaryResults)
-	for _, r := range salaryResults {
-		if r.SalaryScale != "" {
-			stats.Professionals.SalaryScales[r.SalaryScale] = r.Count
-		}
-	}
-
-	// 5. Reasons for Joining
-	stats.Reasons = make(map[string]int64)
-	var reasonResults []struct {
-		ReasonForJoining string
-		Count            int64
-	}
-	userQuery.Select("reason_for_joining, count(*) as count").Group("reason_for_joining").Limit(10).Scan(&reasonResults)
-	for _, r := range reasonResults {
-		if r.ReasonForJoining != "" {
-			stats.Reasons[r.ReasonForJoining] = r.Count
-		}
-	}
-
-	// 6. Trends - Last 6 Months MoM
-	stats.Trends = []models.TrendData{}
-	for i := 5; i >= 0; i-- {
-		t := now.AddDate(0, -i, 0)
-		monthStart := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, t.Location())
-		monthEnd := monthStart.AddDate(0, 1, 0)
-
-		var count int64
-		userQuery.Where("created_at >= ? AND created_at < ?", monthStart, monthEnd).Count(&count)
-		stats.Trends = append(stats.Trends, models.TrendData{
-			Month: t.Format("Jan 2006"),
-			Count: count,
-		})
-	}
-
-	return &stats, nil
 }
 
 // ===== Legacy Methods =====

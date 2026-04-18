@@ -75,35 +75,4 @@ type AnalyticsFilters struct {
 	Offset       int        `json:"offset"`
 }
 
-// ===== Legacy Membership Analytics Models =====
-
-// DemographicsStats holds gender and age-group breakdowns for union members.
-type DemographicsStats struct {
-	GenderSplit map[string]int64 `json:"gender_split"`
-	AgeGroups   map[string]int64 `json:"age_groups"`
-}
-
-// ProfessionalStats holds professional attribute breakdowns for union members.
-type ProfessionalStats struct {
-	SalaryScales map[string]int64 `json:"salary_scales"`
-}
-
-// DashboardStats is the legacy membership analytics dashboard response.
-type DashboardStats struct {
-	TotalUsers    int64             `json:"total_users"`
-	StatusCounts  map[string]int64  `json:"status_counts"`
-	Demographics  DemographicsStats `json:"demographics"`
-	Professionals ProfessionalStats `json:"professionals"`
-	Reasons       map[string]int64  `json:"reasons"`
-	Trends        []TrendData       `json:"trends"`
-}
-
-// DistrictStats holds per-district member and application statistics.
-type DistrictStats struct {
-	District            string `json:"district"`
-	TotalMembers        int64  `json:"total_members"`
-	ActiveMembers       int64  `json:"active_members"`
-	PendingApplications int64  `json:"pending_applications"`
-}
-
 

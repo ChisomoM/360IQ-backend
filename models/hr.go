@@ -53,26 +53,27 @@ const (
 // and rely on FullName/Email/ContactNumber for identity.
 type StaffProfile struct {
 	BaseModel
+	TenantID     string    `json:"tenant_id" gorm:"uniqueIndex:idx_staff_profiles_tenant_user;uniqueIndex:idx_staff_profiles_tenant_email;uniqueIndex:idx_staff_profiles_tenant_national_id;uniqueIndex:idx_staff_profiles_tenant_employment_number;index;not null"`
 
 	// Optional 1:1 link to the auth user record (nil = offline/no-account profile)
-	UserID *uuid.UUID `json:"user_id" gorm:"type:uuid;uniqueIndex"`
-	User   *User      `json:"user,omitempty" gorm:"foreignKey:UserID;constraint:OnDelete:CASCADE"`
+	UserID *uuid.UUID `json:"user_id" gorm:"type:uuid;uniqueIndex:idx_staff_profiles_tenant_user"`
+	User   *User      `json:"user,omitempty" gorm:"foreignKey:UserID"`
 
 	// Offline identity fields — populated when UserID is nil, or cached from User
 	FullName      string        `json:"full_name"`
-	Email         string        `json:"email" gorm:"index"`
+	Email         string        `json:"email" gorm:"uniqueIndex:idx_staff_profiles_tenant_email;index"`
 	ContactNumber string        `json:"contact_number"`
 	Position      string        `json:"position"`
 	ProfileStatus ProfileStatus `json:"profile_status" gorm:"type:varchar(30);default:'active';index"`
 
 	// Identity
-	NationalID  string     `json:"national_id" gorm:"index"`
+	NationalID  string     `json:"national_id" gorm:"uniqueIndex:idx_staff_profiles_tenant_national_id;index"`
 	Gender      string     `json:"gender"`
 	DateOfBirth *time.Time `json:"date_of_birth"`
 
 	// Employment details
 	EmploymentType    EmploymentType `json:"employment_type" gorm:"type:varchar(20);index"`
-	EmploymentNumber  string         `json:"employment_number" gorm:"index"`
+	EmploymentNumber  string         `json:"employment_number" gorm:"uniqueIndex:idx_staff_profiles_tenant_employment_number;index"`
 	ContractStartDate *time.Time     `json:"contract_start_date"`
 	ContractEndDate   *time.Time     `json:"contract_end_date"` // nil = open-ended permanent
 	SalaryScale       string         `json:"salary_scale"`
@@ -95,11 +96,11 @@ func (StaffProfile) TableName() string {
 
 // LeaveRequest represents a staff member's leave request and its approval lifecycle
 type LeaveRequest struct {
-	BaseModel
+	TenantBaseModel
 
 	// The staff member requesting leave
 	StaffID uuid.UUID `json:"staff_id" gorm:"type:uuid;index;not null"`
-	Staff   User      `json:"staff" gorm:"foreignKey:StaffID;constraint:OnDelete:RESTRICT"`
+	Staff   User      `json:"staff" gorm:"foreignKey:StaffID"`
 
 	// Leave details
 	LeaveType LeaveType `json:"leave_type" gorm:"type:varchar(20);index;not null"`
@@ -110,12 +111,12 @@ type LeaveRequest struct {
 
 	// Optional supporting document (e.g. sick note, uploaded via the document system)
 	SupportingDocID *uuid.UUID `json:"supporting_doc_id" gorm:"type:uuid"`
-	SupportingDoc   *Document  `json:"supporting_doc,omitempty" gorm:"foreignKey:SupportingDocID;constraint:OnDelete:SET NULL"`
+	SupportingDoc   *Document  `json:"supporting_doc,omitempty" gorm:"foreignKey:SupportingDocID"`
 
 	// Approval outcome
 	Status           LeaveStatus `json:"status" gorm:"type:varchar(20);default:'pending';index"`
 	ApprovedByID     *uuid.UUID  `json:"approved_by_id" gorm:"type:uuid"`
-	ApprovedBy       *User       `json:"approved_by,omitempty" gorm:"foreignKey:ApprovedByID;constraint:OnDelete:SET NULL"`
+	ApprovedBy       *User       `json:"approved_by,omitempty" gorm:"foreignKey:ApprovedByID"`
 	ApprovedAt       *time.Time  `json:"approved_at"`
 	ApproverComments string      `json:"approver_comments" gorm:"type:text"`
 }

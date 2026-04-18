@@ -1,11 +1,11 @@
 package handlers
 
 import (
+	"backend/db"
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
 	"errors"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -184,132 +184,77 @@ func (h *UserHandler) BulkToggleActive(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Bulk update completed successfully", nil))
 }
 
-// AssignRegions updates assigned regions for a user
-// POST /api/v1/users/:id/regions
-func (h *UserHandler) AssignRegions(c echo.Context) error {
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
-	}
-
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid ID format"))
-	}
-
-	var req struct {
-		Regions []string `json:"regions"`
-	}
-	if err := c.Bind(&req); err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
-	}
-
-	reviewerID := uuid.Nil
-	reviewerIDStr, ok := c.Get("user_id").(string)
-	if ok {
-		reviewerID, _ = uuid.Parse(reviewerIDStr)
-	}
-
-	if err := h.userService.AssignRegions(tenantDB, id, req.Regions, reviewerID); err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Failed to request region assignment"))
-	}
-
-	return c.JSON(http.StatusOK, response.SuccessWithMessage("Region assignment request submitted for approval", nil))
-}
-
-// DownloadMembershipForm generates and downloads the PDF membership form
-// GET /api/v1/users/:id/download-form
-func (h *UserHandler) DownloadMembershipForm(c echo.Context) error {
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
-	}
-
-	id, err := uuid.Parse(c.Param("id"))
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid ID format"))
-	}
-	user, err := h.userService.GetUserByID(tenantDB, id)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, response.Error("User not found"))
-	}
-
-	pdfBytes, err := h.pdfService.GenerateMembershipForm(user)
-	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Failed to generate PDF"))
-	}
-
-	filename := fmt.Sprintf("Membership_Form_%s_%s.pdf", user.FirstName, user.LastName)
-	c.Response().Header().Set(echo.HeaderContentDisposition, fmt.Sprintf("attachment; filename=%s", filename))
-	return c.Blob(http.StatusOK, "application/pdf", pdfBytes)
-}
-
 // CreateUser handles direct user creation by admin
 // POST /api/v1/users
 func (h *UserHandler) CreateUser(c echo.Context) error {
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	tenantID, ok := c.Get("tenantID").(string)
+	if !ok || tenantID == "" {
+		return c.JSON(http.StatusInternalServerError, response.Error("Tenant context missing"))
 	}
+	uDB := db.GetDB()
 
 	var req struct {
-		Email       string             `json:"email"`
-		Password    string             `json:"password"`
-		AccountType models.AccountType `json:"account_type"`
-		FirstName   string             `json:"first_name"`
-		LastName    string             `json:"last_name"`
-		RoleID      string             `json:"role_id"`
-		RoleName    string             `json:"role_name"`
-		Regions     []string           `json:"regions"`
-		IsActive    *bool              `json:"is_active"`
-		IsVerified  *bool              `json:"is_verified"`
+		Identifier    string             `json:"identifier"`
+		Password      string             `json:"password"`
+		AccountType   models.AccountType `json:"account_type"`
+		FirstName     string             `json:"first_name"`
+		LastName      string             `json:"last_name"`
+		RoleID        string             `json:"role_id"`
+		RoleName      string             `json:"role_name"`
+		Position      string             `json:"position"`
+		DepartmentIDs []string           `json:"department_ids"`
+		Regions       []string           `json:"regions"`
+		IsActive      *bool              `json:"is_active"`
+		IsVerified    *bool              `json:"is_verified"`
 	}
 
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
-	if req.Email == "" || req.Password == "" {
+	if strings.TrimSpace(req.Identifier) == "" || req.Password == "" {
 		return c.JSON(http.StatusBadRequest, response.Error("Email and Password are required"))
 	}
 
-	if strings.TrimSpace(req.RoleID) == "" && strings.TrimSpace(req.RoleName) == "" {
-		return c.JSON(http.StatusBadRequest, response.Error("role_id or role_name is required"))
-	}
-
-	resolvedRoleID := uuid.Nil
+	resolvedRoleSlug := "user" // default
 	if strings.TrimSpace(req.RoleID) != "" {
-		parsedRoleID, err := uuid.Parse(req.RoleID)
-		if err != nil {
-			return c.JSON(http.StatusBadRequest, response.Error("Invalid role_id format"))
-		}
-
+		roleSlug := strings.TrimSpace(req.RoleID)
 		var role models.Role
-		if err := tenantDB.Select("id").First(&role, "id = ?", parsedRoleID).Error; err != nil {
+		if err := uDB.Where("tenant_id = ? AND slug = ? AND is_system = ?", tenantID, roleSlug, true).First(&role).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return c.JSON(http.StatusBadRequest, response.Error("role_id does not exist"))
+				return c.JSON(http.StatusBadRequest, response.Error("role_id (slug) does not exist as a system role"))
 			}
 			return c.JSON(http.StatusInternalServerError, response.Error("Failed to validate role"))
 		}
-
-		resolvedRoleID = parsedRoleID
-	} else {
+		resolvedRoleSlug = roleSlug
+	} else if strings.TrimSpace(req.RoleName) != "" {
 		var role models.Role
-		if err := tenantDB.Select("id").Where("LOWER(name) = ?", strings.ToLower(strings.TrimSpace(req.RoleName))).First(&role).Error; err != nil {
+		if err := uDB.Where("tenant_id = ? AND LOWER(name) = ? AND is_system = ?", tenantID, strings.ToLower(strings.TrimSpace(req.RoleName)), true).First(&role).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return c.JSON(http.StatusBadRequest, response.Error("role_name does not exist"))
+				return c.JSON(http.StatusBadRequest, response.Error("role_name does not exist as a system role"))
 			}
 			return c.JSON(http.StatusInternalServerError, response.Error("Failed to resolve role_name"))
 		}
-		resolvedRoleID = role.ID
+		resolvedRoleSlug = role.Slug
+	}
+
+	// Check duplicate email within tenant
+	var emailCount int64
+	uDB.Model(&models.User{}).Where("tenant_id = ? AND email = ?", tenantID, strings.TrimSpace(req.Identifier)).Count(&emailCount)
+	if emailCount > 0 {
+		return c.JSON(http.StatusConflict, response.Error("A user with this email already exists"))
 	}
 
 	user := models.User{
-		Email:       strings.TrimSpace(req.Email),
+		TenantID:    tenantID,
+		Email:       strings.TrimSpace(req.Identifier),
 		FirstName:   strings.TrimSpace(req.FirstName),
 		LastName:    strings.TrimSpace(req.LastName),
-		RoleID:      resolvedRoleID,
+		RoleSlug:    resolvedRoleSlug,
 		AccountType: req.AccountType,
+		Position:    strings.TrimSpace(req.Position),
+		IsActive:    true,
+		IsVerified:  true,
 	}
 
 	if req.IsActive != nil {
@@ -319,8 +264,24 @@ func (h *UserHandler) CreateUser(c echo.Context) error {
 		user.IsVerified = *req.IsVerified
 	}
 
-	if err := h.userService.CreateUser(tenantDB, &user, req.Password, req.Regions); err != nil {
+	if err := h.userService.CreateUser(uDB, tenantID, &user, req.Password); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create user: "+err.Error()))
+	}
+
+	// Assign departments if provided
+	if len(req.DepartmentIDs) > 0 {
+		for _, deptID := range req.DepartmentIDs {
+			if strings.TrimSpace(deptID) != "" {
+				userDept := models.UserDepartment{
+					TenantID:     tenantID,
+					UserID:       user.ID,
+					DepartmentID: uuid.MustParse(deptID),
+				}
+				if err := uDB.Create(&userDept).Error; err != nil {
+					return c.JSON(http.StatusInternalServerError, response.Error("Failed to assign department: "+err.Error()))
+				}
+			}
+		}
 	}
 
 	return c.JSON(http.StatusCreated, response.SuccessWithMessage("User created successfully", user))

@@ -121,6 +121,33 @@ func (h *WorkflowHandler) RejectStep(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Step rejected and workflow cancelled", nil))
 }
 
+// RequestChanges handles POST /api/v1/workflows/steps/:id/request-changes
+func (h *WorkflowHandler) RequestChanges(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	id, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid step ID"))
+	}
+
+	actorIDStr, _ := c.Get("user_id").(string)
+	actorID, _ := uuid.Parse(actorIDStr)
+
+	var req struct {
+		Comments string `json:"comments"`
+	}
+	c.Bind(&req)
+
+	if err := h.workflowService.RequestChanges(tenantDB, id, actorID, req.Comments); err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
+	}
+
+	return c.JSON(http.StatusOK, response.SuccessWithMessage("Changes requested and document returned for revision", nil))
+}
+
 // GetPendingApprovals handles GET /api/v1/workflows/pending
 func (h *WorkflowHandler) GetPendingApprovals(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -131,11 +158,12 @@ func (h *WorkflowHandler) GetPendingApprovals(c echo.Context) error {
 	// Get actor for scoping
 	var actor models.User
 	userIDStr, ok := c.Get("user_id").(string)
-	if !ok {
-		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	if !ok || userIDStr == "" {
+		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
 	}
 
-	if err := tenantDB.Preload("Role").First(&actor, "id = ?", userIDStr).Error; err != nil {
+	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 

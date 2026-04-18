@@ -1,0 +1,14 @@
+{"level":"info","ts":1775433356.4186182,"caller":"db/db.go:37","msg":"Connected to database"}
+2026/04/06 01:55:56 ✅ MinIO client initialized successfully (endpoint: localhost:9002)
+{"level":"info","ts":1775433356.4271348,"caller":"Backend/main.go:51","msg":"MinIO client initialized"}
+{"level":"info","ts":1775433356.4304717,"caller":"Backend/main.go:135","msg":"AI service initialised (primary=claude/claude-sonnet-4-6 fallback=gemini/gemini-2.5-flash)"}
+{"level":"info","ts":1775433356.4332042,"caller":"db/migrations.go:160","msg":"Running migrations..."}
+{"level":"info","ts":1775433356.4363666,"caller":"db/migrations.go:164","msg":"[Migrations] Performing high-priority index cleanup..."}
+{"level":"info","ts":1775433356.4426188,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): idx_roles_tenant_slug"}
+{"level":"info","ts":1775433356.445285,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): idx_roles_slug"}
+{"level":"info","ts":1775433356.4475327,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): roles_slug_key"}
+{"level":"info","ts":1775433356.4493194,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): idx_permissions_tenant_code"}
+{"level":"info","ts":1775433356.4515374,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): idx_permissions_code"}
+{"level":"info","ts":1775433356.4544902,"caller":"db/migrations.go:179","msg":"[Migrations] Successfully dropped index (if it existed): permissions_code_key"}
+{"level":"info","ts":1775433356.4554896,"caller":"db/migrations.go:194","msg":"Running migrations for unified database..."}
+{"level":"fatal","ts":1775433357.0133717,"caller":"Backend/main.go:176","msg":"Failed to run migrations: failed to create Department table: ERROR: relation \"departments\" does not exist (SQLSTATE 42P01)","stacktrace":"main.main\n\tC:/Work/Avec/Programming/UNIDIMS/Backend/main.go:176\nruntime.main\n\tC:/Program Files/Go/src/runtime/proc.go:285"}

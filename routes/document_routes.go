@@ -11,17 +11,14 @@ func (r *Router) setupDocumentRoutes(api *echo.Group, h *handlers.DocumentHandle
 	documents := api.Group("/documents")
 	{
 		// New UNIDIMS DMS Endpoints
-		documents.POST("", h.CreateDocument, middleware.RequirePermission("upload_documents"))
-		documents.GET("", h.ListDocuments, middleware.RequirePermission("view_documents"))
-		documents.GET("/:id", h.GetDocument, middleware.RequirePermission("view_documents"))
-		documents.PATCH("/:id", h.UpdateDocument, middleware.RequirePermission("manage_documents"))
-		documents.DELETE("/:id", h.DeleteDocument, middleware.RequirePermission("manage_documents"))
-		documents.GET("/:id/versions", h.GetVersions, middleware.RequirePermission("view_documents"))
-		documents.POST("/:id/versions", h.CreateVersion, middleware.RequireAnyPermission("manage_documents", "sign_documents", "view_documents"))
-		documents.GET("/:id/download", h.DownloadDocument, middleware.RequireAnyPermission("view_documents", "sign_documents"))
-
-		// Note: Legacy endpoints (ReviewDocument, GetUserReviews)
-		// are still wired via setupUserRoutes for backward compatibility.
-		// If needed, they can be duplicated or moved here.
+		documents.POST("", h.CreateDocument, middleware.RequirePermission("documents.create"))
+		documents.GET("", h.ListDocuments, middleware.RequirePermission("documents.read"))
+		documents.GET("/:id", h.GetDocument, middleware.RequirePermission("documents.read"))
+		documents.PATCH("/:id", h.UpdateDocument, middleware.RequirePermission("documents.update"))
+		documents.DELETE("/:id", h.DeleteDocument, middleware.RequirePermission("documents.delete"))
+		documents.GET("/:id/versions", h.GetVersions, middleware.RequirePermission("documents.read"))
+		documents.POST("/:id/versions", h.CreateVersion, middleware.RequireAnyPermission("documents.update", "documents.sign", "documents.read"))
+		documents.GET("/:id/download", h.DownloadDocument, middleware.RequireAnyPermission("documents.read", "documents.sign"))
+		documents.GET("/:id/access-logs", h.GetDocumentAccessLogs, middleware.RequirePermission("documents.read"))
 	}
 }
