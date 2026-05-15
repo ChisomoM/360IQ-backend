@@ -45,6 +45,7 @@ func (r *Router) Setup(
 	wfHandler *handlers.WorkflowHandler,
 	aiHandler *handlers.AIHandler,
 	signatureHandler *handlers.SignatureHandler,
+	userSignatureHandler *handlers.UserSignatureHandler,
 	hrHandler *handlers.HRHandler,
 	dashboardHandler *handlers.DashboardHandler,
 	// RBAC Redesign Handlers
@@ -92,11 +93,9 @@ func (r *Router) Setup(
 	r.Echo.Use(middleware.CORSWithConfig(middleware.CORSConfig{
 		AllowOrigins:     allowedOrigins,
 		AllowMethods:     []string{echo.GET, echo.POST, echo.PUT, echo.DELETE, echo.OPTIONS, echo.PATCH},
-		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization, "X-Tenant-ID"},
+		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization},
 		AllowCredentials: true,
 	}))
-	r.Echo.Use(internalMiddleware.JWTClaimsExtractor(r.Config))
-	r.Echo.Use(internalMiddleware.TenantMiddleware(r.Logger))
 
 	// Basic health check (lightweight)
 	r.Echo.GET("/api/v1/health", func(c echo.Context) error {
@@ -123,16 +122,41 @@ func (r *Router) Setup(
 		})
 	})
 
-	// Public Routes
-	auth := r.Echo.Group("/api/v1/auth")
+	// Public Routes — protected by IP-based rate limiting to slow down credential
+	// stuffing and tenant-enumeration attacks. The auth group is the public surface
+	// where unauthenticated traffic can probe the tenants table; capping it here
+	// is a precondition for removing the auth-bypass in TenantMiddleware (Task 1.5).
+	authRateLimiter := middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
+		Store: middleware.NewRateLimiterMemoryStoreWithConfig(
+			middleware.RateLimiterMemoryStoreConfig{
+				Rate:      5,                // 5 requests per second sustained
+				Burst:     10,               // allow short bursts up to 10
+				ExpiresIn: 3 * time.Minute,  // forget idle IPs after 3 min
+			},
+		),
+		IdentifierExtractor: func(c echo.Context) (string, error) {
+			return c.RealIP(), nil
+		},
+		ErrorHandler: func(c echo.Context, err error) error {
+			return echo.NewHTTPError(500, "rate limiter error")
+		},
+		DenyHandler: func(c echo.Context, identifier string, err error) error {
+			return echo.NewHTTPError(429, "too many requests")
+		},
+	})
+	auth := r.Echo.Group("/api/v1/auth", authRateLimiter)
 	r.setupAuthRoutes(auth, authHandler)
 
 	// Protected Routes
 	api := r.Echo.Group("/api/v1")
 	api.Use(internalMiddleware.JWTMiddleware(r.Config))
-	// Temporarily disabled to avoid runtime panics during uploads.
-	// Re-enable once audit path is fully stabilized.
-	// api.Use(internalMiddleware.AuditMiddleware(r.Logger))
+	api.Use(internalMiddleware.TenantMiddleware(r.Logger))
+	// Re-enabled (was disabled because the original implementation placed its
+	// `defer recover()` after next(c), so handler panics — notably during
+	// multipart uploads — propagated past it. Task 1.3.6 moved the defer to
+	// the top of the function, and Task 1.3.5 dropped the NewDB:true that
+	// stripped tenant scope from the audit write itself.
+	api.Use(internalMiddleware.AuditMiddleware(r.Logger))
 
 	r.setupUserRoutes(api, userHandler, authHandler, documentHandler)
 	// Applications
@@ -145,7 +169,7 @@ func (r *Router) Setup(
 	r.setupDepartmentRoutes(api, deptHandler)
 	r.setupWorkflowRoutes(api, wfHandler)
 	r.setupAIRoutes(api, aiHandler)
-	r.setupSignatureRoutes(api, signatureHandler)
+	r.setupSignatureRoutes(api, signatureHandler, userSignatureHandler)
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 	r.setupChatRoutes(api, chatHandler)
 

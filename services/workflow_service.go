@@ -65,7 +65,8 @@ func (s *WorkflowService) CreateWorkflow(db *gorm.DB, docID uuid.UUID, initiator
 			if err := tx.First(&doc, docID).Error; err == nil {
 				firstStep.Workflow.Document = doc
 			}
-			go s.sendWorkflowNotification(tx, &firstStep, "created", "")
+			// Use outer db (not tx) — the transaction may be committed by the time the goroutine runs
+			go s.sendWorkflowNotification(db, &firstStep, "created", "")
 		}
 
 		return nil
@@ -81,12 +82,36 @@ func (s *WorkflowService) GetWorkflow(db *gorm.DB, id uuid.UUID) (*models.Docume
 	return &wf, nil
 }
 
+// GetDocumentWorkflows retrieves all workflows for a given document, newest first
+func (s *WorkflowService) GetDocumentWorkflows(db *gorm.DB, docID uuid.UUID) ([]models.DocumentWorkflow, error) {
+	var workflows []models.DocumentWorkflow
+	err := db.
+		Preload("Steps.ApproverRole").
+		Preload("Steps.ApproverUser").
+		Preload("Steps.ApprovedBy").
+		Where("document_id = ?", docID).
+		Order("created_at DESC").
+		Find(&workflows).Error
+	return workflows, err
+}
+
+// ListWorkflows returns all workflows for the tenant, newest first, with document preloaded
+func (s *WorkflowService) ListWorkflows(db *gorm.DB) ([]models.DocumentWorkflow, error) {
+	var workflows []models.DocumentWorkflow
+	err := db.
+		Preload("Document").
+		Preload("Steps").
+		Order("created_at DESC").
+		Find(&workflows).Error
+	return workflows, err
+}
+
 // ApproveStep handles a single step approval and progresses the workflow
 func (s *WorkflowService) ApproveStep(db *gorm.DB, stepID uuid.UUID, actorID uuid.UUID, comments string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		// 1. Get current step
+		// 1. Get current step (preload Document so email bodies have the title)
 		var step models.WorkflowStep
-		if err := tx.Preload("Workflow").Preload("ApproverRole").First(&step, stepID).Error; err != nil {
+		if err := tx.Preload("Workflow.Document").Preload("ApproverRole").First(&step, stepID).Error; err != nil {
 			return err
 		}
 
@@ -116,37 +141,45 @@ func (s *WorkflowService) ApproveStep(db *gorm.DB, stepID uuid.UUID, actorID uui
 			// Complete workflow
 			workflow.Status = "approved"
 			workflow.CompletedAt = &now
-			tx.Save(&workflow)
-
-			// Optional: Update document status to 'approved'
-			tx.Model(&models.Document{}).Where("id = ?", workflow.DocumentID).Update("status", "approved")
+			if err := tx.Save(&workflow).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&models.Document{}).Where("id = ?", workflow.DocumentID).Update("status", "approved").Error; err != nil {
+				return err
+			}
 		} else {
 			// Increment current step
 			workflow.CurrentStepIndex = step.StepNumber
-			tx.Save(&workflow)
+			if err := tx.Save(&workflow).Error; err != nil {
+				return err
+			}
 		}
 
 		// 5. Send notifications
 		if step.StepNumber == workflow.TotalSteps {
 			// Workflow completed - notify initiator
-			var initiator models.User
-			if err := tx.Select("email").First(&initiator, workflow.InitiatedByID).Error; err == nil {
-				go func() {
-					subject := "Workflow Completed Successfully"
-					body := fmt.Sprintf("Hello,\n\nThe workflow for document '%s' has been completed successfully.\n\nAll steps have been approved.\n\nRegards,\nWorkflow System", step.Workflow.Document.Title)
-					s.emailService.SendEmail(initiator.Email, subject, body)
-				}()
+			if s.emailService != nil {
+				var initiator models.User
+				if err := tx.Select("email").First(&initiator, workflow.InitiatedByID).Error; err == nil {
+					initiatorEmail := initiator.Email
+					docTitle := step.Workflow.Document.Title
+					go func() {
+						subject := "Workflow Completed Successfully"
+						body := fmt.Sprintf("Hello,\n\nThe workflow for document '%s' has been completed successfully.\n\nAll steps have been approved.\n\nRegards,\nWorkflow System", docTitle)
+						s.emailService.SendEmail(initiatorEmail, subject, body)
+					}()
+				}
 			}
 		} else {
-			// Notify next approver
+			// Notify next approver — use outer db, not tx
 			var nextStep models.WorkflowStep
-			if err := tx.Where("workflow_id = ? AND step_number = ?", workflow.ID, step.StepNumber+1).First(&nextStep).Error; err == nil {
+			if err := db.Where("workflow_id = ? AND step_number = ?", workflow.ID, step.StepNumber+1).First(&nextStep).Error; err == nil {
 				nextStep.Workflow = workflow
 				var doc models.Document
-				if err := tx.First(&doc, workflow.DocumentID).Error; err == nil {
+				if err := db.First(&doc, workflow.DocumentID).Error; err == nil {
 					nextStep.Workflow.Document = doc
 				}
-				go s.sendWorkflowNotification(tx, &nextStep, "approved", "")
+				go s.sendWorkflowNotification(db, &nextStep, "approved", "")
 			}
 		}
 
@@ -158,7 +191,7 @@ func (s *WorkflowService) ApproveStep(db *gorm.DB, stepID uuid.UUID, actorID uui
 func (s *WorkflowService) RejectStep(db *gorm.DB, stepID uuid.UUID, actorID uuid.UUID, comments string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var step models.WorkflowStep
-		if err := tx.Preload("Workflow").Preload("ApproverRole").First(&step, stepID).Error; err != nil {
+		if err := tx.Preload("Workflow.Document").Preload("ApproverRole").First(&step, stepID).Error; err != nil {
 			return err
 		}
 
@@ -172,25 +205,36 @@ func (s *WorkflowService) RejectStep(db *gorm.DB, stepID uuid.UUID, actorID uuid
 		step.ApprovedAt = &now
 		step.ApprovedByID = &actorID
 		step.Comments = comments
-		tx.Save(&step)
+		if err := tx.Save(&step).Error; err != nil {
+			return err
+		}
 
 		// Cancel workflow
-		tx.Model(&models.DocumentWorkflow{}).Where("id = ?", step.WorkflowID).Updates(map[string]interface{}{
+		if err := tx.Model(&models.DocumentWorkflow{}).Where("id = ?", step.WorkflowID).Updates(map[string]interface{}{
 			"status":       "rejected",
 			"completed_at": &now,
-		})
+		}).Error; err != nil {
+			return err
+		}
 
-		// Optional: Update document status
-		tx.Model(&models.Document{}).Where("id = ?", step.Workflow.DocumentID).Update("status", "rejected")
+		// Update document status
+		if err := tx.Model(&models.Document{}).Where("id = ?", step.Workflow.DocumentID).Update("status", "rejected").Error; err != nil {
+			return err
+		}
 
 		// Send notification to initiator
-		var initiator models.User
-		if err := tx.Select("email").First(&initiator, step.Workflow.InitiatedByID).Error; err == nil {
-			go func() {
-				subject := "Workflow Rejected"
-				body := fmt.Sprintf("Hello,\n\nThe workflow for document '%s' has been rejected at step %d.\n\nComments: %s\n\nRegards,\nWorkflow System", step.Workflow.Document.Title, step.StepNumber, comments)
-				s.emailService.SendEmail(initiator.Email, subject, body)
-			}()
+		if s.emailService != nil {
+			var initiator models.User
+			if err := tx.Select("email").First(&initiator, step.Workflow.InitiatedByID).Error; err == nil {
+				initiatorEmail := initiator.Email
+				docTitle := step.Workflow.Document.Title
+				stepNum := step.StepNumber
+				go func() {
+					subject := "Workflow Rejected"
+					body := fmt.Sprintf("Hello,\n\nThe workflow for document '%s' has been rejected at step %d.\n\nComments: %s\n\nRegards,\nWorkflow System", docTitle, stepNum, comments)
+					s.emailService.SendEmail(initiatorEmail, subject, body)
+				}()
+			}
 		}
 
 		return nil
@@ -210,8 +254,11 @@ func (s *WorkflowService) GetPendingApprovals(db *gorm.DB, user *models.User) ([
 	var userRole models.Role
 	roleID := uuid.Nil
 	if user.RoleSlug != "" {
-		if err := db.Session(&gorm.Session{NewDB: true}).
-			Where("slug = ? AND is_system = ?", user.RoleSlug, true).
+		// db is the tenant-scoped middleware session (WHERE tenant_id = ?).
+		// Filter by tenant_id explicitly as well so this remains correct if
+		// called from a context that passes a non-scoped db.
+		if err := db.
+			Where("tenant_id = ? AND slug = ?", user.TenantID, user.RoleSlug).
 			First(&userRole).Error; err == nil {
 			roleID = userRole.ID
 		}
@@ -222,15 +269,10 @@ func (s *WorkflowService) GetPendingApprovals(db *gorm.DB, user *models.User) ([
 		Where("workflow_steps.status = ?", "pending").
 		Where("workflow_steps.step_number = document_workflows.current_step_index + 1")
 
-	// Filter by approver requirements
-	// Super admins and admins can see all pending approvals
-	if user.RoleSlug == "super_admin" || user.RoleSlug == "admin" {
-		query = query.Where("workflow_steps.approver_role_id = ? OR workflow_steps.approver_user_id = ?", roleID, user.ID)
-	} else {
-		query = query.Where("workflow_steps.approver_role_id = ? OR workflow_steps.approver_user_id = ?", roleID, user.ID)
-	}
+	// Filter: step must be assigned to this user's role or directly to this user
+	query = query.Where("workflow_steps.approver_role_id = ? OR workflow_steps.approver_user_id = ?", roleID, user.ID)
 
-	if err := query.Preload("Workflow.Document").Find(&steps).Error; err != nil {
+	if err := query.Preload("Workflow.Document").Preload("ApproverRole").Find(&steps).Error; err != nil {
 		return nil, err
 	}
 
@@ -276,15 +318,20 @@ func (s *WorkflowService) RequestChanges(db *gorm.DB, stepID uuid.UUID, actorID 
 		}
 
 		// Notify initiator with change request details
-		var initiator models.User
-		var doc models.Document
-		if err := tx.First(&initiator, workflow.InitiatedByID).Error; err == nil {
-			if err := tx.First(&doc, workflow.DocumentID).Error; err == nil {
-				go func() {
-					subject := "Document Review: Changes Requested"
-					body := fmt.Sprintf("Hello,\n\nChanges have been requested for document '%s' at step %d.\n\nComments: %s\n\nPlease revise and resubmit the document for approval.\n\nRegards,\nWorkflow System", doc.Title, step.StepNumber, comments)
-					s.emailService.SendEmail(initiator.Email, subject, body)
-				}()
+		if s.emailService != nil {
+			var initiator models.User
+			var doc models.Document
+			if err := tx.First(&initiator, workflow.InitiatedByID).Error; err == nil {
+				if err := tx.First(&doc, workflow.DocumentID).Error; err == nil {
+					initiatorEmail := initiator.Email
+					docTitle := doc.Title
+					stepNum := step.StepNumber
+					go func() {
+						subject := "Document Review: Changes Requested"
+						body := fmt.Sprintf("Hello,\n\nChanges have been requested for document '%s' at step %d.\n\nComments: %s\n\nPlease revise and resubmit the document for approval.\n\nRegards,\nWorkflow System", docTitle, stepNum, comments)
+						s.emailService.SendEmail(initiatorEmail, subject, body)
+					}()
+				}
 			}
 		}
 

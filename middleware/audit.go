@@ -13,20 +13,24 @@ import (
 func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			// Run the next handler first to ensure the action succeeded
+			// Task 1.3.6: register the recover BEFORE next(c) so a panic inside
+			// the handler chain (the original failure mode that caused this
+			// middleware to be disabled — multipart upload panic) is captured
+			// here. The previous placement (after next) was theatre: by the
+			// time the runtime reached the defer line, the panic had already
+			// unwound past it.
+			defer func() {
+				if r := recover(); r != nil {
+					logger.Errorf("audit middleware recovered from panic: %v", r)
+				}
+			}()
+
 			err := next(c)
 			if err != nil {
 				return err
 			}
 
-			defer func() {
-				if r := recover(); r != nil {
-					logger.Warnf("Audit log panic recovered: %v", r)
-				}
-			}()
-
-			// Only log non-GET requests or specific critical actions
-			// Method could be checked here. For now, let's log modifications.
+			// Only log mutating requests; GETs would flood the table.
 			method := c.Request().Method
 			if method == "GET" {
 				return nil
@@ -34,16 +38,14 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 
 			userIdVal := c.Get("user_id")
 			if userIdVal == nil {
-				// User not authenticated or public endpoint
 				return nil
 			}
 
-			// Safely cast user_id
 			var userID uuid.UUID
 			switch v := userIdVal.(type) {
 			case string:
-				parsed, err := uuid.Parse(v)
-				if err != nil {
+				parsed, perr := uuid.Parse(v)
+				if perr != nil {
 					logger.Warnf("Invalid UUID for user_id: %s", v)
 					return nil
 				}
@@ -58,7 +60,6 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				return nil
 			}
 
-			// Use custom context values if set by handler for richer logging
 			action := c.Get("audit_action")
 			resource := c.Get("audit_resource")
 			resourceID := c.Get("audit_resource_id")
@@ -69,15 +70,13 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 			resIDStr, _ := resourceID.(string)
 			detStr, _ := details.(string)
 
-			// Fallback if handler didn't set specific audit tags
 			if actStr == "" {
-				actStr = method // POST, PUT, DELETE
+				actStr = method
 			}
 			if resStr == "" {
 				resStr = c.Path()
 			}
 
-			// Scope the log to the correct tenant
 			tenantID, _ := c.Get("tenantID").(string)
 
 			auditPayload := map[string]interface{}{
@@ -94,10 +93,12 @@ func AuditMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				"user_agent":  c.Request().UserAgent(),
 			}
 
-			// Insert directly into table to avoid GORM association callbacks.
-			auditDB := tenantDB.Session(&gorm.Session{NewDB: true})
-			if err := auditDB.Table("audit_logs").Create(auditPayload).Error; err != nil {
-				// Log the failure but don't return it - allow the successful response to go through
+			// Task 1.3.5: write through the tenant-scoped session, NOT a
+			// fresh NewDB:true session. The payload sets tenant_id explicitly,
+			// so the previous behaviour wasn't a data leak — but Phase 2 RLS
+			// will require app.tenant_id to be set on the connection running
+			// this INSERT, and stripping the scope here would un-set it.
+			if err := tenantDB.Table("audit_logs").Create(auditPayload).Error; err != nil {
 				logger.Warnf("Audit log creation failed (will retry later): %v", err)
 			}
 

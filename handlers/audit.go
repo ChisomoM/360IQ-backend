@@ -61,8 +61,9 @@ func (h *AuditHandler) CreateLog(c echo.Context) error {
 		"user_agent":  log.UserAgent,
 	}
 
-	auditDB := tenantDB.Session(&gorm.Session{NewDB: true})
-	if err := auditDB.Table("audit_logs").Create(payload).Error; err != nil {
+	// Use the tenant-scoped DB so the connection's app.tenant_id (set in Phase 2)
+	// matches the row's tenant_id. The payload also embeds tenant_id explicitly.
+	if err := tenantDB.Table("audit_logs").Create(payload).Error; err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create audit log"))
 	}
 

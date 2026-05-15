@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"backend/db"
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
@@ -191,7 +190,15 @@ func (h *UserHandler) CreateUser(c echo.Context) error {
 	if !ok || tenantID == "" {
 		return c.JSON(http.StatusInternalServerError, response.Error("Tenant context missing"))
 	}
-	uDB := db.GetDB()
+	// Use the middleware-scoped DB (WHERE tenant_id = ?), not db.GetDB().
+	// Reaching for db.GetDB() here was the original bypass — the existing
+	// queries below add tenant_id explicitly which is correct, but the goal
+	// is consistency: all handlers read from the same scoped session so that
+	// Phase 2's RLS / SET LOCAL app.tenant_id remains coherent.
+	uDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || uDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
 
 	var req struct {
 		Identifier    string             `json:"identifier"`

@@ -148,6 +148,41 @@ func (h *WorkflowHandler) RequestChanges(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Changes requested and document returned for revision", nil))
 }
 
+// GetDocumentWorkflows handles GET /api/v1/documents/:id/workflows
+func (h *WorkflowHandler) GetDocumentWorkflows(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	docID, err := uuid.Parse(c.Param("id"))
+	if err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID"))
+	}
+
+	workflows, err := h.workflowService.GetDocumentWorkflows(tenantDB, docID)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch workflows"))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(workflows))
+}
+
+// ListWorkflows handles GET /api/v1/workflows
+func (h *WorkflowHandler) ListWorkflows(c echo.Context) error {
+	tenantDB, ok := c.Get("db").(*gorm.DB)
+	if !ok || tenantDB == nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
+	}
+
+	workflows, err := h.workflowService.ListWorkflows(tenantDB)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch workflows"))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(workflows))
+}
+
 // GetPendingApprovals handles GET /api/v1/workflows/pending
 func (h *WorkflowHandler) GetPendingApprovals(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -162,8 +197,7 @@ func (h *WorkflowHandler) GetPendingApprovals(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
 	}
 
-	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
-	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
+	if err := tenantDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 

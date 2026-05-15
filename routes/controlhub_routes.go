@@ -49,6 +49,7 @@ func (r *Router) setupControlHubRoutes(e *echo.Echo, tenantHandler *handlers.Ten
 		{
 			branding.GET("", tenantHandler.GetBranding)
 			branding.PATCH("", tenantHandler.UpdateBranding)
+			branding.POST("/logo", tenantHandler.UploadLogo)
 		}
 
 		// Client settings

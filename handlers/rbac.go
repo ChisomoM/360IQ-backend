@@ -158,18 +158,20 @@ func (h *RBACHandler) GetMyPermissions(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, response.Error("Invalid user ID"))
 	}
 
-	// Step 1: Fetch user with overrides — same as RequirePermission middleware.
+	// Step 1: Fetch user with overrides. tenantDB carries WHERE tenant_id = ?,
+	// which is correct — user IDs are unique only within a tenant.
 	var user models.User
-	if err := tenantDB.Session(&gorm.Session{NewDB: true}).
+	if err := tenantDB.
 		Preload("PermissionOverrides.Permission").
 		First(&user, userID).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("User not found"))
 	}
 
-	// Step 2: Super admin bypass — return all permissions for this tenant.
+	// Step 2: Super admin bypass — return all permissions for THIS tenant
+	// (super_admin is per-tenant; tenantDB scope keeps us inside the boundary).
 	if user.RoleSlug == "super_admin" {
 		var allPerms []models.Permission
-		if err := tenantDB.Session(&gorm.Session{NewDB: true}).Find(&allPerms).Error; err != nil {
+		if err := tenantDB.Find(&allPerms).Error; err != nil {
 			return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch permissions"))
 		}
 		codes := make([]string, len(allPerms))
@@ -179,9 +181,9 @@ func (h *RBACHandler) GetMyPermissions(c echo.Context) error {
 		return c.JSON(http.StatusOK, response.Success(codes))
 	}
 
-	// Step 3: Fetch role by slug — same as RequirePermission middleware.
+	// Step 3: Fetch role by slug. tenantDB already scopes by tenant_id.
 	var role models.Role
-	if err := tenantDB.Session(&gorm.Session{NewDB: true}).
+	if err := tenantDB.
 		Preload("Permissions").
 		Where("slug = ? AND is_system = ?", user.RoleSlug, true).
 		First(&role).Error; err != nil {

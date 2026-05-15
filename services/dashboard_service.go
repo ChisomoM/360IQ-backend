@@ -71,12 +71,14 @@ func (s *DashboardService) GetVisibleCards(
 func (s *DashboardService) buildUserPermissionMap(db *gorm.DB, user *models.User) map[string]bool {
 	permMap := make(map[string]bool)
 
-	// Fetch role by slug to get permissions
+	// Fetch role by slug to get permissions. Roles are per-tenant; we rely on
+	// the middleware-scoped db (WHERE tenant_id = ?) to keep this query bound
+	// to the current tenant. Adding tenant_id explicitly as defense-in-depth.
 	if user.RoleSlug != "" {
 		var role models.Role
-		if err := db.Session(&gorm.Session{NewDB: true}).
+		if err := db.
 			Preload("Permissions").
-			Where("slug = ? AND is_system = ?", user.RoleSlug, true).
+			Where("tenant_id = ? AND slug = ? AND is_system = ?", user.TenantID, user.RoleSlug, true).
 			First(&role).Error; err == nil {
 			// Add role permissions
 			for _, p := range role.Permissions {

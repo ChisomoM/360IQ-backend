@@ -12,7 +12,7 @@ func (r *Router) setupTenantRoutes(api *echo.Group, h *handlers.TenantHandler) {
 	tenant := api.Group("/tenant")
 	{
 		tenant.GET("/branding", h.GetBranding) // Publicly available within tenant?
-		tenant.GET("/config", h.GetConfig)       // Get complete config (branding + settings)
+		tenant.GET("/config", h.GetConfig)     // Get complete config (branding + settings)
 		tenant.PATCH("/branding", h.UpdateBranding, middleware.RequirePermission("system.settings.update"))
 		tenant.POST("/branding/logo", h.UploadLogo, middleware.RequirePermission("system.settings.update"))
 	}
@@ -23,9 +23,4 @@ func (r *Router) setupTenantRoutes(api *echo.Group, h *handlers.TenantHandler) {
 		tenants.POST("/onboard", h.Onboard, middleware.RequirePermission("system.settings.update"))
 	}
 
-	// ControlHub tenant branding routes (protected by system admin permission)
-	clients := api.Group("/controlhub/clients")
-	{
-		clients.POST("/:id/branding/logo", h.UploadLogo, middleware.RequirePermission("system.settings.update"))
-	}
 }

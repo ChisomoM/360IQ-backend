@@ -26,11 +26,14 @@ func userHasPermission(db *gorm.DB, user *models.User, code string) bool {
 			}
 		}
 	} else if user.RoleSlug != "" {
-		// Slow path: Role not preloaded — fetch from DB (e.g. called outside middleware).
+		// Slow path: Role not preloaded — fetch from DB. Roles are per-tenant;
+		// we filter explicitly by the user's tenant_id rather than relying on
+		// a passed-in scoped db (this function is sometimes called from
+		// query-builder helpers where db is the *query*, not the connection).
 		var role models.Role
-		if err := db.Session(&gorm.Session{NewDB: true}).
+		if err := db.
 			Preload("Permissions").
-			Where("slug = ? AND is_system = ?", user.RoleSlug, true).
+			Where("tenant_id = ? AND slug = ? AND is_system = ?", user.TenantID, user.RoleSlug, true).
 			First(&role).Error; err == nil {
 			for _, p := range role.Permissions {
 				if p.Code == code {
@@ -65,12 +68,13 @@ func GetEffectiveDepartmentIDs(db *gorm.DB, user *models.User) ([]uuid.UUID, boo
 		return nil, true
 	}
 
-	// Fetch role by slug to check permissions
+	// Fetch role by slug to check permissions. Filter explicitly by the user's
+	// tenant_id; roles are per-tenant.
 	if user.RoleSlug != "" {
 		var role models.Role
-		if err := db.Session(&gorm.Session{NewDB: true}).
+		if err := db.
 			Preload("Permissions").
-			Where("slug = ? AND is_system = ?", user.RoleSlug, true).
+			Where("tenant_id = ? AND slug = ? AND is_system = ?", user.TenantID, user.RoleSlug, true).
 			First(&role).Error; err == nil {
 			// Check role-level permissions
 			for _, p := range role.Permissions {

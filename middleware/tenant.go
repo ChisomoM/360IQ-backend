@@ -10,7 +10,9 @@ import (
 	"gorm.io/gorm"
 )
 
-// TenantMiddleware extracts tenant ID from request and sets DB connection
+// TenantMiddleware resolves the tenant from the validated JWT claims and attaches
+// a WHERE-scoped *gorm.DB to the Echo context. It must run after JWTMiddleware
+// so that "tenant_id" is already present in the context.
 func TenantMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
@@ -21,15 +23,6 @@ func TenantMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			// Skip auth routes — users don't have a tenant_id during authentication
-			// Auth endpoints must query users globally, not scoped to a tenant
-			if strings.HasPrefix(path, "/api/v1/auth") {
-				// Set unscoped DB for user queries during authentication (no tenant filtering)
-				unscopedDB := db.GetDB().Session(&gorm.Session{NewDB: true})
-				c.Set("db", unscopedDB)
-				return next(c)
-			}
-
 			// Skip ControlHub routes — they handle their own context.
 			// We check both prefixes because some reverse proxy setups strip /api/v1.
 			if strings.HasPrefix(path, "/api/v1/controlhub") ||
@@ -37,40 +30,31 @@ func TenantMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			tenantID := extractTenantID(c)
+			// tenant_id is set in context by JWTMiddleware after validating the token.
+			tenantID, _ := c.Get("tenant_id").(string)
 			if tenantID == "" {
-				logger.Warnf("No tenant ID provided in request")
-				return echo.NewHTTPError(400, "Tenant ID required")
+				logger.Warnf("No tenant_id in JWT context for request: %s", path)
+				return echo.NewHTTPError(401, "Authentication required")
 			}
+
 			c.Set("tenantID", tenantID)
 
-			// Verify tenant exists in database (simplified, no longer checks separate meta DB)
+			// Verify tenant exists in database
 			var count int64
 			if err := db.GetDB().Model(&models.Tenant{}).
-				Where("id = ? OR name = ?", tenantID, tenantID).
+				Where("id = ?", tenantID).
 				Count(&count).Error; err != nil || count == 0 {
-				logger.Warnf("Tenant not found or inactive: %s", tenantID)
+				logger.Warnf("Tenant not found: %s", tenantID)
 				return echo.NewHTTPError(404, "Tenant not found")
 			}
 
-			// Scope the shared DB connection to this tenant
-		// Use NewDB: true to ensure each scoped DB gets a fresh session without accumulated conditions
-		scopedDB := db.GetDB().Session(&gorm.Session{NewDB: true}).Where("tenant_id = ?", tenantID).Set("tenant_id", tenantID)
-		c.Set("db", scopedDB)
+			// Attach a WHERE-scoped session so every handler query is automatically
+			// tenant-scoped without any per-query effort.
+			// Session(NewDB:false) preserves the WHERE clause across preloads.
+			scopedDB := db.GetDB().Where("tenant_id = ?", tenantID).Session(&gorm.Session{NewDB: false})
+			c.Set("db", scopedDB)
 
-		return next(c)
+			return next(c)
 		}
 	}
-}
-
-// extractTenantID extracts tenant ID from request header
-// Returns empty string if no tenant ID is found
-func extractTenantID(c echo.Context) string {
-	// Try header (explicit, required)
-	if tenantID := c.Request().Header.Get("X-Tenant-ID"); tenantID != "" {
-		return tenantID
-	}
-
-	// No tenant ID found — return empty string
-	return ""
 }

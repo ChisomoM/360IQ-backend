@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log"
 	"strconv"
 	"time"
 
@@ -23,6 +24,7 @@ func NewSignatureService(emailService *EmailService) *SignatureService {
 
 // RequestParams holds all inputs for creating a signature request.
 type RequestParams struct {
+	TenantID      string
 	Message       string
 	ExpiresAt     *time.Time
 	SignOrder     int
@@ -41,14 +43,18 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 		return nil, errors.New("document not found")
 	}
 
-	// Enforce: signatures can only be requested on approved documents
-	if doc.Status != "approved" {
-		return nil, fmt.Errorf("signatures can only be requested on approved documents (current status: %s)", doc.Status)
+	// Enforce: signatures can only be requested on live documents
+	// "active"   = default state (no workflow required)
+	// "approved" = passed through a workflow approval step
+	allowedStatuses := map[string]bool{"active": true, "approved": true}
+	if !allowedStatuses[doc.Status] {
+		return nil, fmt.Errorf("signatures can only be requested on active or approved documents (current status: %s)", doc.Status)
 	}
 
 	// Validate the signer exists
 	var signer models.User
 	if err := db.First(&signer, "id = ?", signerID).Error; err != nil {
+		log.Printf("[SignatureService] signer not found: signerID=%s err=%v", signerID, err)
 		return nil, errors.New("signer not found")
 	}
 
@@ -62,33 +68,44 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 	}
 
 	req := models.SignatureRequest{
-		DocumentID:    documentID,
-		SignerID:      signerID,
-		RequestedByID: requesterID,
-		Status:        models.SignatureStatusPending,
-		Message:       params.Message,
-		ExpiresAt:     params.ExpiresAt,
-		SignOrder:     signOrder,
-		SignaturePage: page,
-		SignatureX:    params.SignatureX,
-		SignatureY:    params.SignatureY,
-		SignatureW:    params.SignatureW,
-		SignatureH:    params.SignatureH,
+		TenantBaseModel: models.TenantBaseModel{TenantID: params.TenantID},
+		DocumentID:      documentID,
+		SignerID:         signerID,
+		RequestedByID:   requesterID,
+		Status:          models.SignatureStatusPending,
+		Message:         params.Message,
+		ExpiresAt:       params.ExpiresAt,
+		SignOrder:       signOrder,
+		SignaturePage:   page,
+		SignatureX:      params.SignatureX,
+		SignatureY:      params.SignatureY,
+		SignatureW:      params.SignatureW,
+		SignatureH:      params.SignatureH,
 	}
 
 	if err := db.Create(&req).Error; err != nil {
 		return nil, fmt.Errorf("creating signature request: %w", err)
 	}
 
+	// Populate signer on the returned struct (already fetched above) so callers
+	// can render the signer's name without a second query.
+	req.Signer = &signer
+
 	// Non-blocking email notification
 	go func() {
 		subject := fmt.Sprintf("Signature requested: %s", doc.Title)
+		msgPart := ""
+		if params.Message != "" {
+			msgPart = fmt.Sprintf("<p><em>Message from requester:</em> %s</p>", params.Message)
+		}
 		body := fmt.Sprintf(
 			"<p>Hello %s,</p><p>You have been asked to sign the document <strong>%s</strong>.</p>"+
-				"<p>%s</p><p>Please log in to UNIDIMS to review and sign.</p>",
-			signer.FirstName, doc.Title, params.Message,
+				"%s<p>Please log in to UNIDIMS to review and sign.</p>",
+			signer.FirstName, doc.Title, msgPart,
 		)
-		_ = s.emailService.SendHTMLEmail(signer.Email, subject, body)
+		if err := s.emailService.SendHTMLEmail(signer.Email, subject, body); err != nil {
+			log.Printf("[SignatureService] failed to send email to %s: %v", signer.Email, err)
+		}
 	}()
 
 	return &req, nil

@@ -64,7 +64,10 @@ func (h *SignatureHandler) RequestSignature(c echo.Context) error {
 		expiresAt = &t
 	}
 
+	tenantIDStr, _ := c.Get("tenantID").(string)
+
 	reqParams := services.RequestParams{
+		TenantID:      tenantIDStr,
 		Message:       body.Message,
 		ExpiresAt:     expiresAt,
 		SignOrder:     body.SignOrder,

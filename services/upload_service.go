@@ -27,14 +27,16 @@ var (
 )
 
 type UploadService struct {
-	minioClient *minio.Client
-	cfg         *config.Config
+	minioClient       *minio.Client // internal — used for all operations (upload, bucket, get)
+	minioPublicClient *minio.Client // public — used ONLY for presigned URL generation
+	cfg               *config.Config
 }
 
-func NewUploadService(minioClient *minio.Client, cfg *config.Config) *UploadService {
+func NewUploadService(minioClient *minio.Client, minioPublicClient *minio.Client, cfg *config.Config) *UploadService {
 	return &UploadService{
-		minioClient: minioClient,
-		cfg:         cfg,
+		minioClient:       minioClient,
+		minioPublicClient: minioPublicClient,
+		cfg:               cfg,
 	}
 }
 
@@ -159,8 +161,16 @@ func (s *UploadService) GetFileURL(bucket, filename string) string {
 		return ""
 	}
 
+	// Use the public client (initialized with MINIO_SERVER_URL) for presigning so the
+	// generated URL's host AND signature match what the browser will request.
+	// Fall back to internal client if no public client configured.
+	signingClient := s.minioPublicClient
+	if signingClient == nil {
+		signingClient = s.minioClient
+	}
+
 	reqParams := make(url.Values)
-	presignedURL, err := s.minioClient.PresignedGetObject(
+	presignedURL, err := signingClient.PresignedGetObject(
 		context.Background(),
 		bucketName,
 		filename,
@@ -172,8 +182,34 @@ func (s *UploadService) GetFileURL(bucket, filename string) string {
 		return ""
 	}
 
-	fmt.Printf("✅ Generated presigned URL for %s/%s: %s\n", bucketName, filename, presignedURL.String())
 	return presignedURL.String()
+}
+
+// FreshURL generates a new presigned URL from either a stored object path or a legacy full URL.
+// Legacy records stored the full presigned URL (including internal hostname); this extracts the
+// object key so a fresh URL with the correct public hostname can be generated.
+func (s *UploadService) FreshURL(bucket, stored string) string {
+	if stored == "" {
+		return ""
+	}
+	key := stored
+	if strings.HasPrefix(stored, "http") {
+		parsed, err := url.Parse(stored)
+		if err != nil {
+			return ""
+		}
+		bucketName, err := sanitizeBucketName(bucket)
+		if err != nil {
+			return ""
+		}
+		prefix := "/" + bucketName + "/"
+		if strings.HasPrefix(parsed.Path, prefix) {
+			key = parsed.Path[len(prefix):]
+		} else {
+			return ""
+		}
+	}
+	return s.GetFileURL(bucket, key)
 }
 
 // ValidateFile checks file size and extension

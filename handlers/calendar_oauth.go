@@ -52,11 +52,11 @@ func (h *CalendarOAuthHandler) GoogleLogin(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, response.Error("User not authenticated"))
 	}
 
-	// Get tenant ID from X-Tenant-ID header
-	tenantID := c.Request().Header.Get("X-Tenant-ID")
-	if tenantID == "" {
-		h.logger.Warn("Missing X-Tenant-ID header")
-		return c.JSON(http.StatusBadRequest, response.Error("X-Tenant-ID header required"))
+	// Get tenant ID from JWT context (set by TenantMiddleware)
+	tenantID, ok := c.Get("tenantID").(string)
+	if !ok || tenantID == "" {
+		h.logger.Warn("Tenant ID missing from context")
+		return c.JSON(http.StatusUnauthorized, response.Error("Tenant context missing"))
 	}
 
 	// Generate random state for CSRF protection
@@ -113,10 +113,7 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 
 	h.logger.Infow("Processing OAuth callback", "state", state, "userID", oauthState.UserID)
 
-	// Get tenant-scoped DB
-	tenantDB := db.GetDB().Session(&gorm.Session{NewDB: true}).Where("tenant_id = ?", oauthState.TenantID).Set("tenant_id", oauthState.TenantID)
-
-	// Exchange code for token
+	// Exchange code for token (no DB needed yet)
 	ctx := c.Request().Context()
 	token, err := h.googleOAuthService.ExchangeCodeForToken(ctx, code)
 	if err != nil {
@@ -130,10 +127,33 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 	email := "" // Would extract from OAuth token
 	displayName := ""
 
+	// EXEMPT: Google OAuth callback — Google redirects here without JWT or
+	// TenantMiddleware, so there is no pre-scoped DB in context. Reconstruct
+	// tenant scope from the OAuth state stored when the flow was initiated.
+	// Must use a transaction + SET LOCAL because dims_app_user is subject to RLS.
+	tx := db.GetDB().Begin() // EXEMPT: Google OAuth callback — no TenantMiddleware, reconstructs scope via SET LOCAL below
+	if tx.Error != nil {
+		h.logger.Errorw("Failed to begin token save transaction", "error", tx.Error)
+		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+	}
+	// set_config(name, value, is_local=true) — parameterizable equivalent of
+	// SET LOCAL (which rejects bind parameters with a syntax error).
+	if err := tx.Exec("SELECT set_config('app.tenant_id', ?, true)", oauthState.TenantID).Error; err != nil {
+		tx.Rollback()
+		h.logger.Errorw("Failed to set tenant context for token save", "error", err)
+		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+	}
+	tenantDB := tx.Where("tenant_id = ?", oauthState.TenantID)
+
 	// Save token to database
 	calendarToken, err := h.googleOAuthService.SaveToken(tenantDB, oauthState.UserID, oauthState.TenantID, token, email, displayName)
 	if err != nil {
+		tx.Rollback()
 		h.logger.Errorw("Failed to save calendar token", "error", err.Error(), "userID", oauthState.UserID)
+		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+	}
+	if err := tx.Commit().Error; err != nil {
+		h.logger.Errorw("Failed to commit token save", "error", err)
 		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
 	}
 

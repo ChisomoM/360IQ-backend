@@ -13,8 +13,10 @@ import (
 )
 
 var (
-	minioClient *minio.Client
-	minioOnce   sync.Once
+	minioClient       *minio.Client
+	minioOnce         sync.Once
+	minioPublicClient *minio.Client
+	minioPublicOnce   sync.Once
 )
 
 // GetMinClient initializes (if needed) and returns the MinIO client
@@ -54,4 +56,44 @@ func GetMinClient(cfg *config.Config) *minio.Client {
 	})
 
 	return minioClient
+}
+
+// GetMinPublicClient returns a MinIO client configured with the PUBLIC endpoint
+// (MINIO_SERVER_URL). This client is used ONLY for generating presigned URLs — so the
+// URLs (and their signatures) are valid when accessed via the public hostname.
+// Returns nil if MINIO_SERVER_URL is not set, in which case callers should fall back
+// to the regular client.
+func GetMinPublicClient(cfg *config.Config) *minio.Client {
+	minioPublicOnce.Do(func() {
+		if cfg.MinioPublicURL == "" {
+			return
+		}
+
+		endpoint := cfg.MinioPublicURL
+		secure := false
+
+		if strings.HasPrefix(cfg.MinioPublicURL, "http://") || strings.HasPrefix(cfg.MinioPublicURL, "https://") {
+			parsedURL, err := url.Parse(cfg.MinioPublicURL)
+			if err != nil {
+				log.Printf("⚠️ Failed to parse MINIO_SERVER_URL: %v", err)
+				return
+			}
+			endpoint = parsedURL.Host
+			secure = parsedURL.Scheme == "https"
+		}
+
+		c, err := minio.New(endpoint, &minio.Options{
+			Creds:  credentials.NewStaticV4(cfg.MinioAccessKey, cfg.MinioSecretKey, ""),
+			Secure: secure,
+		})
+		if err != nil {
+			log.Printf("⚠️ Failed to initialize MinIO public client: %v", err)
+			return
+		}
+
+		minioPublicClient = c
+		log.Printf("✅ MinIO public client initialized (endpoint: %s) — used for presigned URLs", endpoint)
+	})
+
+	return minioPublicClient
 }

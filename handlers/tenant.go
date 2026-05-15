@@ -67,8 +67,7 @@ func (h *TenantHandler) LoginAvecAdmin(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
 	}
 
-	// Use unified database (no longer separate meta DB)
-	unifiedDB := db.GetDB()
+	unifiedDB := db.GetDB() // EXEMPT: ControlHub — avec_admins is platform-scoped, not tenant-scoped
 	resp, err := h.AvecAdminService.LoginAvecAdmin(unifiedDB, req)
 	if err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Invalid credentials"))
@@ -122,7 +121,7 @@ func (h *TenantHandler) Onboard(c echo.Context) error {
 		if err := h.uploadService.ValidateFile(header); err == nil {
 			logoPath, err := h.uploadService.UploadFile(file, header, "dims_meta", "logos/tenants/"+tenantID)
 			if err == nil {
-				logoURL = h.uploadService.GetFileURL("dims_meta", logoPath)
+				logoURL = logoPath // store path, not presigned URL
 			}
 		}
 	}
@@ -155,6 +154,9 @@ func (h *TenantHandler) GetBranding(c echo.Context) error {
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Branding not found"))
 	}
+	if branding.LogoURL != "" {
+		branding.LogoURL = h.uploadService.FreshURL("dims_meta", branding.LogoURL)
+	}
 	return c.JSON(http.StatusOK, response.Success(branding))
 }
 
@@ -166,6 +168,9 @@ func (h *TenantHandler) GetConfig(c echo.Context) error {
 	config, err := h.tenantService.GetConfig(tenantID)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Config not found"))
+	}
+	if config.Branding.LogoURL != "" {
+		config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", config.Branding.LogoURL)
 	}
 	return c.JSON(http.StatusOK, response.Success(config))
 }
@@ -224,21 +229,19 @@ func (h *TenantHandler) UploadLogo(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to upload logo: "+err.Error()))
 	}
 
-	// Generate public URL
-	logoURL := h.uploadService.GetFileURL("dims_meta", logoPath)
-
-	// Update branding with new logo URL
-	if err := h.tenantService.UpdateBrandingLogo(id, logoURL); err != nil {
+	// Store the object path (not a presigned URL) so fresh URLs are generated on read
+	if err := h.tenantService.UpdateBrandingLogo(id, logoPath); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update branding: "+err.Error()))
 	}
 
+	logoURL := h.uploadService.FreshURL("dims_meta", logoPath)
 	return c.JSON(http.StatusOK, response.Success(map[string]string{"logo_url": logoURL}))
 }
 
 // ListClients returns all clients (tenants) visible to ControlHub
 // GET /api/v1/controlhub/clients
 func (h *TenantHandler) ListClients(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — listing tenants is platform-admin scope, intentionally cross-tenant
 	clients, err := h.tenantService.ListClients(uDB)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
@@ -246,6 +249,9 @@ func (h *TenantHandler) ListClients(c echo.Context) error {
 	result := make([]tenantClientResponse, len(clients))
 	for i := range clients {
 		result[i] = tenantToResponse(&clients[i])
+		if result[i].Config.Branding.LogoURL != "" {
+			result[i].Config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", result[i].Config.Branding.LogoURL)
+		}
 	}
 	return c.JSON(http.StatusOK, response.Success(result))
 }
@@ -253,19 +259,23 @@ func (h *TenantHandler) ListClients(c echo.Context) error {
 // GetClient returns a single client by ID
 // GET /api/v1/controlhub/clients/:id
 func (h *TenantHandler) GetClient(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — platform-admin lookup of any tenant by ID
 	id := c.Param("id")
 	client, err := h.tenantService.GetClient(uDB, id)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
 	}
-	return c.JSON(http.StatusOK, response.Success(tenantToResponse(client)))
+	resp := tenantToResponse(client)
+	if resp.Config.Branding.LogoURL != "" {
+		resp.Config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", resp.Config.Branding.LogoURL)
+	}
+	return c.JSON(http.StatusOK, response.Success(resp))
 }
 
 // GetClientAdmins returns admin users for a tenant
 // GET /api/v1/controlhub/clients/:id/admins
 func (h *TenantHandler) GetClientAdmins(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — admin user listing for an arbitrary tenant
 	id := c.Param("id")
 
 	admins, err := h.tenantService.GetClientAdmins(uDB, id)
@@ -278,7 +288,7 @@ func (h *TenantHandler) GetClientAdmins(c echo.Context) error {
 // CreateClientAdmin creates a new admin user for a tenant
 // POST /api/v1/controlhub/clients/:id/admins
 func (h *TenantHandler) CreateClientAdmin(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — provisioning admin into target tenant; tenant_id is URL param, not caller's
 	id := c.Param("id")
 
 	var req struct {
@@ -305,7 +315,7 @@ func (h *TenantHandler) CreateClientAdmin(c echo.Context) error {
 // GetSettings returns client settings
 // GET /api/v1/controlhub/clients/:id/settings
 func (h *TenantHandler) GetSettings(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — platform-admin reading any tenant's settings
 	id := c.Param("id")
 	settings, err := h.tenantService.GetSettings(uDB, id)
 	if err != nil {
@@ -317,7 +327,7 @@ func (h *TenantHandler) GetSettings(c echo.Context) error {
 // UpdateSettings updates client settings
 // PATCH /api/v1/controlhub/clients/:id/settings
 func (h *TenantHandler) UpdateSettings(c echo.Context) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub — platform-admin writing any tenant's settings
 	id := c.Param("id")
 
 	var settings models.TenantSettings

@@ -43,9 +43,16 @@ func (s *EmailService) send(to, subject, body, contentType string) error {
 		auth = smtp.PlainAuth("", s.cfg.SMTPUsername, s.cfg.SMTPPassword, s.cfg.SMTPHost)
 	}
 
+	// Use the authenticated username as From — Gmail rejects a From address
+	// that doesn't match the authenticated account.
+	fromAddr := s.cfg.SMTPUsername
+	if s.cfg.SMTPFromEmail != "" && s.cfg.SMTPFromEmail == s.cfg.SMTPUsername {
+		fromAddr = s.cfg.SMTPFromEmail
+	}
+
 	// Compose email headers
 	headers := make(map[string]string)
-	headers["From"] = s.cfg.SMTPFromEmail
+	headers["From"] = fromAddr
 	headers["To"] = to
 	headers["Subject"] = subject
 	headers["MIME-Version"] = "1.0"
@@ -62,10 +69,10 @@ func (s *EmailService) send(to, subject, body, contentType string) error {
 	// For 465 (SSL), we need custom handling, but standard lib often suffices for 587/25
 
 	if port == 465 {
-		return s.sendSSL(smtpAddr, auth, s.cfg.SMTPFromEmail, []string{to}, []byte(message))
+		return s.sendSSL(smtpAddr, auth, fromAddr, []string{to}, []byte(message))
 	}
 
-	return smtp.SendMail(smtpAddr, auth, s.cfg.SMTPFromEmail, []string{to}, []byte(message))
+	return smtp.SendMail(smtpAddr, auth, fromAddr, []string{to}, []byte(message))
 }
 
 func (s *EmailService) sendSSL(smtpAddr string, auth smtp.Auth, from string, to []string, message []byte) error {

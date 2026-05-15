@@ -32,8 +32,7 @@ func NewTenantService(cfg *config.Config, logger *zap.SugaredLogger) *TenantServ
 func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, secondaryColor, accentColor, adminEmail, adminPassword, logoURL string) error {
 	s.logger.Infof("[OnboardTenant] START — name=%q tenantID=%q type=%q email=%q", name, tenantID, tenantType, adminEmail)
 
-	// Use unified database
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: ControlHub onboarding — tenants table has no RLS; seed writes use seedTx below
 
 	// 1. Check if tenant already exists
 	var existing models.Tenant
@@ -99,20 +98,36 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 		return fmt.Errorf("failed to save tenant: %w", err)
 	}
 
+	// Open a transaction for all seed writes (roles, permissions, users, departments).
+	seedTx := uDB.Begin()
+	if seedTx.Error != nil {
+		return fmt.Errorf("failed to begin seed transaction: %w", seedTx.Error)
+	}
+	seedCommitted := false
+	defer func() {
+		if !seedCommitted {
+			seedTx.Rollback()
+		}
+	}()
+
 	// 3. Seed default roles/permissions in unified database for this tenant
 	s.logger.Infof("[OnboardTenant] Step 3 — seeding tenant data: %s", tenantID)
-	if err := db.SeedTenantDB(uDB, tenantID, s.cfg, s.logger); err != nil {
+	if err := db.SeedTenantDB(seedTx, tenantID, s.cfg, s.logger); err != nil {
 		s.logger.Errorf("[OnboardTenant] Step 3 FAILED — seed: %v", err)
 		return fmt.Errorf("failed to seed new tenant: %w", err)
 	}
 
-	// Seed RBAC system roles (super_admin, admin, user) for this tenant
-	if err := db.SeedRBACRedesign(uDB, tenantID, s.cfg, s.logger); err != nil {
+	// Seed RBAC system roles (super_admin, admin, user) for this tenant.
+	// Non-fatal: use a savepoint so a failure does not abort the transaction.
+	seedTx.SavePoint("before_rbac_seed")
+	if err := db.SeedRBACRedesign(seedTx, tenantID, s.cfg, s.logger); err != nil {
+		seedTx.RollbackTo("before_rbac_seed")
 		s.logger.Warnf("[OnboardTenant] RBAC seed warning for %s: %v", tenantID, err)
-		// Non-fatal — legacy roles from SeedTenantDB still cover basic access
 	}
 
-	// 3.5 Create Default Departments: Finance, HR, Procurement
+	// 3.5 Create Default Departments: Finance, HR, Procurement.
+	// Each department is wrapped in its own savepoint so one failure does not
+	// poison the transaction for the remaining departments.
 	s.logger.Infof("[OnboardTenant] Step 3.5 — creating default departments for %s", tenantID)
 	defaultDepts := []models.Department{
 		{TenantID: tenantID, Name: "Finance", Code: "FIN", Description: "Finance and Accounting Department", IsActive: true},
@@ -120,13 +135,18 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 		{TenantID: tenantID, Name: "Procurement", Code: "PROC", Description: "Procurement and Supply Chain", IsActive: true},
 	}
 	for _, dept := range defaultDepts {
-		if err := uDB.Create(&dept).Error; err != nil {
+		sp := "before_dept_" + dept.Code
+		seedTx.SavePoint(sp)
+		if err := seedTx.Create(&dept).Error; err != nil {
+			seedTx.RollbackTo(sp)
 			s.logger.Warnf("[OnboardTenant] Failed to create department %s: %v", dept.Name, err)
 		}
 	}
 
-	// Seed Dashboard Cards (requires departments to exist for visibility rules)
-	if err := db.SeedDashboardCards(uDB, tenantID, s.logger); err != nil {
+	// Seed Dashboard Cards (requires departments to exist for visibility rules).
+	seedTx.SavePoint("before_dashboard_seed")
+	if err := db.SeedDashboardCards(seedTx, tenantID, s.logger); err != nil {
+		seedTx.RollbackTo("before_dashboard_seed")
 		s.logger.Warnf("[OnboardTenant] Dashboard seed warning for %s: %v", tenantID, err)
 	}
 
@@ -139,22 +159,16 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 			return fmt.Errorf("failed to hash admin password: %w", err)
 		}
 
-		// Use scoped DB for tenant
-		tenantDB := uDB.Where("tenant_id = ?", tenantID)
-
 		// GORM v2: must fetch the record first so Model() has a real primary key.
-		// Passing an empty struct results in an extra WHERE id='00000...' condition that matches nothing.
 		var adminUser models.User
-		if err := tenantDB.Where("email = ?", "admin@unidims.com").First(&adminUser).Error; err != nil {
+		if err := seedTx.Where("tenant_id = ? AND email = ?", tenantID, "admin@unidims.com").First(&adminUser).Error; err != nil {
 			s.logger.Errorf("[OnboardTenant] Could not find seeded admin user for %s: %v", tenantID, err)
 			return fmt.Errorf("failed to find seeded admin user: %w", err)
 		}
 
 		s.logger.Infof("[OnboardTenant] Found seeded admin user ID: %s — applying new credentials", adminUser.ID)
 
-		// Using unified DB directly for the update to ensure a clean session without accumulated table references.
-		// We scope it explicitly with ID and TenantID for safety.
-		if err := uDB.Model(&models.User{}).
+		if err := seedTx.Model(&models.User{}).
 			Where("id = ? AND tenant_id = ?", adminUser.ID, tenantID).
 			Updates(map[string]interface{}{
 				"email":         adminEmail,
@@ -169,11 +183,15 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 			return fmt.Errorf("failed to update admin credentials: %w", err)
 		}
 
-		// Verify the update actually changed the email
 		var check models.User
-		tenantDB.Where("id = ?", adminUser.ID).First(&check)
+		seedTx.Where("id = ? AND tenant_id = ?", adminUser.ID, tenantID).First(&check)
 		s.logger.Infof("[OnboardTenant] Post-update check — email in DB: %s", check.Email)
 	}
+
+	if err := seedTx.Commit().Error; err != nil {
+		return fmt.Errorf("failed to commit seed transaction: %w", err)
+	}
+	seedCommitted = true
 
 	s.logger.Infof("[OnboardTenant] COMPLETE — tenant %q (%s) fully provisioned", name, tenantID)
 	return nil
@@ -181,7 +199,7 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 
 // UpdateBranding updates tenant visual settings
 func (s *TenantService) UpdateBranding(tenantID string, branding models.TenantBranding) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: tenants table has no RLS; branding is stored in the tenants row
 	var tenant models.Tenant
 	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return err
@@ -197,7 +215,7 @@ func (s *TenantService) UpdateBranding(tenantID string, branding models.TenantBr
 
 // GetBranding returns tenant visual settings
 func (s *TenantService) GetBranding(tenantID string) (*models.TenantBranding, error) {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: tenants table has no RLS
 	var tenant models.Tenant
 	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return nil, err
@@ -214,7 +232,7 @@ func (s *TenantService) GetBranding(tenantID string) (*models.TenantBranding, er
 
 // UpdateBrandingLogo updates the tenant's logo URL
 func (s *TenantService) UpdateBrandingLogo(tenantID string, logoURL string) error {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: tenants table has no RLS
 	var tenant models.Tenant
 	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return err
@@ -230,7 +248,7 @@ func (s *TenantService) UpdateBrandingLogo(tenantID string, logoURL string) erro
 
 // GetConfig returns complete tenant configuration (branding + settings)
 func (s *TenantService) GetConfig(tenantID string) (*models.TenantConfig, error) {
-	uDB := db.GetDB()
+	uDB := db.GetDB() // EXEMPT: tenants table has no RLS
 	var tenant models.Tenant
 	if err := uDB.Where("id = ? OR name = ?", tenantID, tenantID).First(&tenant).Error; err != nil {
 		return nil, err

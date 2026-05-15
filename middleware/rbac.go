@@ -35,10 +35,13 @@ func RequireAnyPermission(codes ...string) echo.MiddlewareFunc {
 				return c.JSON(http.StatusUnauthorized, response.Error("Invalid user ID format"))
 			}
 
-			// Fetch user with overrides, and department assignments
-			// IMPORTANT: Use a fresh session (NewDB: true) to prevent preloads from polluting the shared DB instance.
+			// Fetch user with overrides and department assignments. tenantDB is the
+			// middleware-scoped *gorm.DB carrying WHERE tenant_id = ?, which is
+			// exactly the scope we want — a user ID is only unique within a tenant,
+			// so dropping that scope (the previous NewDB:true) was an escape that
+			// could resolve a foreign-tenant user with a colliding UUID.
 			var user models.User
-			err = tenantDB.Session(&gorm.Session{NewDB: true}).
+			err = tenantDB.
 				Preload("PermissionOverrides.Permission").
 				Preload("Departments").
 				First(&user, userID).Error
@@ -52,14 +55,14 @@ func RequireAnyPermission(codes ...string) echo.MiddlewareFunc {
 				return next(c)
 			}
 
-			// Fetch role by slug to get permissions
+			// Fetch role by slug. tenantDB already carries WHERE tenant_id = ?,
+			// so role lookup is automatically tenant-scoped.
 			var role models.Role
-			err = tenantDB.Session(&gorm.Session{NewDB: true}).
+			err = tenantDB.
 				Preload("Permissions").
 				Where("slug = ? AND is_system = ?", user.RoleSlug, true).
 				First(&role).Error
 			if err != nil {
-				// Role not found - deny access
 				return c.JSON(http.StatusForbidden, response.Error("Forbidden: Role not found"))
 			}
 
@@ -118,8 +121,11 @@ func RequireSuperAdmin() echo.MiddlewareFunc {
 				return c.JSON(http.StatusUnauthorized, response.Error("Invalid user ID format"))
 			}
 
+			// User IDs are only unique within a tenant, so we keep the tenantDB
+			// scope (WHERE tenant_id = ?) here. The previous NewDB:true would have
+			// resolved a UUID-colliding super_admin from another tenant.
 			var user models.User
-			err = tenantDB.Session(&gorm.Session{NewDB: true}).Select("role_slug").First(&user, userID).Error
+			err = tenantDB.Select("role_slug").First(&user, userID).Error
 			if err != nil {
 				return c.JSON(http.StatusUnauthorized, response.Error("User record not found"))
 			}

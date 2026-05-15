@@ -42,6 +42,7 @@ services:
       MINIO_BUCKET: dims-documents-dev-dims
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-devdimsadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-devdims123}
+      MINIO_SERVER_URL: http://35.197.235.41:9073
 
       # JWT Secret
       JWT_SECRET: ${JWT_SECRET:-devDimsKP9mVFeBgODcweplNeh70shc0JvmfUPezKsdSj}
@@ -73,6 +74,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-devdimsadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-devdims123}
+      MINIO_SERVER_URL: ${MINIO_SERVER_URL:-http://35.197.235.41:9073}
     command: server /data --console-address ":9001"
     volumes:
       - minio_data_dev_dims:/data

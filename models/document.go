@@ -17,11 +17,11 @@ type Document struct {
 	Owner        *User       `json:"owner" gorm:"foreignKey:OwnerID"`
 
 	// Metadata
-	Title        string     `json:"title" gorm:"index;not null"`
-	Description  string     `json:"description" gorm:"type:text"`
-	DocumentType string     `json:"document_type" gorm:"index;not null"` // policy, minutes, report, form, memo
-	Category     string     `json:"category" gorm:"index"`               // academic, financial, hr, administrative
-	CategoryID   *uuid.UUID `json:"category_id" gorm:"type:uuid;index"`
+	Title        string      `json:"title" gorm:"index;not null"`
+	Description  string      `json:"description" gorm:"type:text"`
+	DocumentType string      `json:"document_type" gorm:"index;not null"` // policy, minutes, report, form, memo
+	Category     string      `json:"category" gorm:"index"`               // academic, financial, hr, administrative
+	CategoryID   *uuid.UUID  `json:"category_id" gorm:"type:uuid;index"`
 	Tags         StringSlice `json:"tags" gorm:"type:jsonb"` // serialized=true
 
 	// Storage

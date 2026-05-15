@@ -158,12 +158,14 @@ func min(a, b int) int {
 	return b
 }
 
-// RunMigrations runs migrations for all databases
-func RunMigrations(logger *zap.SugaredLogger) error {
+// RunMigrations runs all schema migrations using the provided DB connection.
+// In production pass a *gorm.DB backed by dims_migration_user (BYPASSRLS) so that
+// migration statements are not filtered by RLS policies.
+func RunMigrations(migrationDB *gorm.DB, logger *zap.SugaredLogger) error {
 	logger.Info("Running migrations...")
 
 	// Nuclear Index Fix: Explicitly drop broken indices before anything else
-	db := GetDB()
+	db := migrationDB
 	logger.Info("[Migrations] Performing high-priority index cleanup...")
 	indicesToDrop := []string{
 		"idx_roles_tenant_slug",
@@ -270,6 +272,7 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		&models.AuditLog{},
 
 		&models.SignatureRequest{},
+		&models.UserSignature{},
 		// HR Module
 		&models.StaffProfile{},
 		&models.LeaveRequest{},
@@ -305,6 +308,9 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		// Create document_departments join table for many-to-many document↔department relationships.
 		// Backfills existing documents.department_id as is_primary = true rows.
 		"20260418_document_departments.sql",
+		// Backfill role_permissions.tenant_id from roles for rows created before the
+		// column was added in 20260409_add_tenant_id_to_role_permissions.sql.
+		"20260513_backfill_role_permissions_tenant_id.sql",
 	}
 	for _, migrationFile := range deferredSQLMigrations {
 		if err := executeSQLFile(db, migrationFile, logger); err != nil {

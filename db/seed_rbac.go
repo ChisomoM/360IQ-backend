@@ -4,10 +4,41 @@ import (
 	"backend/models"
 	config "backend/pkg"
 
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
 )
+
+// rolePermEntry is a lightweight struct used for raw role_permissions inserts.
+// GORM's Association.Replace() does not set tenant_id on join-table rows, which
+// violates the NOT NULL constraint on role_permissions.tenant_id.
+type rolePermEntry struct {
+	RoleID       uuid.UUID `gorm:"column:role_id"`
+	PermissionID uuid.UUID `gorm:"column:permission_id"`
+	TenantID     string    `gorm:"column:tenant_id"`
+}
+
+// replaceRolePermissions deletes all existing role_permissions rows for a given
+// role and re-inserts them with tenant_id correctly set. It replaces the GORM
+// Association API which cannot populate the extra tenant_id column.
+func replaceRolePermissions(db *gorm.DB, role models.Role, perms []models.Permission, tenantID string) error {
+	if err := db.Exec("DELETE FROM role_permissions WHERE role_id = ?", role.ID).Error; err != nil {
+		return err
+	}
+	if len(perms) == 0 {
+		return nil
+	}
+	rows := make([]rolePermEntry, 0, len(perms))
+	for _, p := range perms {
+		rows = append(rows, rolePermEntry{
+			RoleID:       role.ID,
+			PermissionID: p.ID,
+			TenantID:     tenantID,
+		})
+	}
+	return db.Table("role_permissions").CreateInBatches(rows, 50).Error
+}
 
 // SeedRBACRedesign seeds the new RBAC system (3 system roles + 28 permissions)
 // This is idempotent and safe to call multiple times
@@ -125,7 +156,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 			}
 		} else {
 			// Update description if changed
-			db.Model(&perm).Update("description", p.Description)
+			if err := db.Model(&perm).Update("description", p.Description).Error; err != nil {
+				return err
+			}
 		}
 		seededPermissions = append(seededPermissions, perm)
 	}
@@ -176,11 +209,13 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 			}
 		} else {
 			// Update role details
-			db.Model(&role).Updates(map[string]interface{}{
+			if err := db.Model(&role).Updates(map[string]interface{}{
 				"name":        r.Name,
 				"description": r.Description,
 				"is_system":   true,
-			})
+			}).Error; err != nil {
+				return err
+			}
 		}
 		roleMap[role.Slug] = role
 	}
@@ -190,7 +225,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 	// Assign permissions to roles
 	// Super Admin gets ALL permissions
 	superAdmin := roleMap["super_admin"]
-	db.Model(&superAdmin).Association("Permissions").Replace(seededPermissions)
+	if err := replaceRolePermissions(db, superAdmin, seededPermissions, tenantID); err != nil {
+		return err
+	}
 
 	// Admin gets most permissions except system-critical ones
 	var adminPerms []models.Permission
@@ -204,7 +241,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 		}
 	}
 	admin := roleMap["admin"]
-	db.Model(&admin).Association("Permissions").Replace(adminPerms)
+	if err := replaceRolePermissions(db, admin, adminPerms, tenantID); err != nil {
+		return err
+	}
 
 	// User gets basic read permissions
 	var userPerms []models.Permission
@@ -217,6 +256,7 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 		"maker_checker.request": true,
 		"workflows.read":        true,
 		"workflows.create":      true,
+		"workflows.approve":     true,
 	}
 	for _, p := range seededPermissions {
 		if basicUserCodes[p.Code] {
@@ -224,7 +264,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 		}
 	}
 	user := roleMap["user"]
-	db.Model(&user).Association("Permissions").Replace(userPerms)
+	if err := replaceRolePermissions(db, user, userPerms, tenantID); err != nil {
+		return err
+	}
 
 	logger.Info("Assigned permissions to system roles")
 
@@ -255,7 +297,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 		}
 	} else {
 		// Update existing user to super_admin role
-		db.Model(&superAdminUser).Update("role_slug", "super_admin")
+		if err := db.Model(&superAdminUser).Update("role_slug", "super_admin").Error; err != nil {
+			return err
+		}
 		logger.Info("Updated existing admin user to super_admin role")
 	}
 

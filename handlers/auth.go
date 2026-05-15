@@ -34,9 +34,8 @@ func (h *AuthHandler) Login(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request payload"))
 	}
 
-	// For login, we use the unscoped DB to find users across all tenants
-	// Users are global and not tenant-scoped until after authentication
-	unscopedDB := db.GetDB().Session(&gorm.Session{NewDB: true})
+	// Resolve tenant from the user's own record — caller only needs email + password.
+	unscopedDB := db.GetDB()
 
 	resp, err := h.authService.Login(unscopedDB, req)
 	if err != nil {

@@ -17,11 +17,13 @@ import (
 	"gorm.io/gorm"
 )
 
-// Seed populates the database with initial data
-func Seed(cfg *config.Config, logger *zap.SugaredLogger) error {
+// Seed populates the database with initial data.
+// migrationDB must be a connection backed by dims_migration_user (BYPASSRLS) so
+// that seed writes are not blocked by RLS policies that fire before they are populated.
+func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) error {
 	logger.Info("Seeding database...")
 
-	db := GetDB()
+	db := migrationDB
 
 	// Seed default AvecAdmin user
 	if err := seedAvecAdmin(db, logger); err != nil {
@@ -186,29 +188,44 @@ func SeedTenantDB(db *gorm.DB, tenantID string, cfg *config.Config, logger *zap.
 
 	// Assign all current permissions to Super Admin role as a fallback/reinforcement
 	var allPerms []models.Permission
-	db.Where("tenant_id = ?", tenantID).Find(&allPerms)
+	if err := db.Where("tenant_id = ?", tenantID).Find(&allPerms).Error; err != nil {
+		return err
+	}
 	if superAdminRole, ok := roleMap["super_admin"]; ok {
-		db.Model(&superAdminRole).Association("Permissions").Replace(allPerms)
+		if err := replaceRolePermissions(db, superAdminRole, allPerms, tenantID); err != nil {
+			return err
+		}
 	}
 
 	// Assign HR permissions to the HR Officer role (filtering by code)
 	var hrPerms []models.Permission
-	db.Where("tenant_id = ? AND (code LIKE 'hr.%' OR code IN ('view_documents', 'upload_documents'))", tenantID).Find(&hrPerms)
+	if err := db.Where("tenant_id = ? AND (code LIKE 'hr.%' OR code IN ('view_documents', 'upload_documents'))", tenantID).Find(&hrPerms).Error; err != nil {
+		return err
+	}
 	if hrOfficerRole, ok := roleMap["hr_officer"]; ok {
-		db.Model(&hrOfficerRole).Association("Permissions").Replace(hrPerms)
+		if err := replaceRolePermissions(db, hrOfficerRole, hrPerms, tenantID); err != nil {
+			return err
+		}
 	}
 
 	// Assign dept head permissions (filtering by code)
 	var deptHeadPerms []models.Permission
-	db.Where("tenant_id = ? AND (code IN ('hr.staff.view', 'hr.leave.view', 'hr.leave.manage', 'hr.leave.request', 'view_documents', 'upload_documents', 'approve_documents'))", tenantID).Find(&deptHeadPerms)
+	if err := db.Where("tenant_id = ? AND (code IN ('hr.staff.view', 'hr.leave.view', 'hr.leave.manage', 'hr.leave.request', 'view_documents', 'upload_documents', 'approve_documents'))", tenantID).Find(&deptHeadPerms).Error; err != nil {
+		return err
+	}
 	if deptHeadRole, ok := roleMap["dept_head"]; ok {
-		db.Model(&deptHeadRole).Association("Permissions").Replace(deptHeadPerms)
+		if err := replaceRolePermissions(db, deptHeadRole, deptHeadPerms, tenantID); err != nil {
+			return err
+		}
 	}
 
 	// Default admin user creation is already handled by SeedRBACRedesign.
-	db.Model(&models.User{}).Where("email = ? AND tenant_id = ?", "admin@unidims.com", tenantID).Updates(map[string]interface{}{
+	// Update role_slug if the user already exists from a previous partial run.
+	if err := db.Model(&models.User{}).Where("email = ? AND tenant_id = ?", "admin@unidims.com", tenantID).Updates(map[string]interface{}{
 		"role_slug": "super_admin",
-	})
+	}).Error; err != nil {
+		return err
+	}
 
 	logger.Infof("Seeded tenant: %s", tenantID)
 	return nil

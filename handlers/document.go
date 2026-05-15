@@ -273,6 +273,7 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 		ChangeNotes:  c.FormValue("change_notes"),
 		UploadedByID: actorID,
 	}
+	version.TenantID = tenantID
 
 	if err := h.documentService.CreateVersion(tenantDB, docID, &version); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create version"))
@@ -328,14 +329,14 @@ func (h *DocumentHandler) UpdateDocument(c echo.Context) error {
 	}
 
 	var req struct {
-		Title           string      `json:"title"`
-		Description     string      `json:"description"`
-		VisibilityLevel string      `json:"visibility_level"`
-		Status          string      `json:"status"`
-		Category        string      `json:"category"`
-		DocumentType    string      `json:"document_type"`
-		DepartmentIDs   []string    `json:"department_ids"`
-		PrimaryDeptID   string      `json:"primary_department_id"`
+		Title           string   `json:"title"`
+		Description     string   `json:"description"`
+		VisibilityLevel string   `json:"visibility_level"`
+		Status          string   `json:"status"`
+		Category        string   `json:"category"`
+		DocumentType    string   `json:"document_type"`
+		DepartmentIDs   []string `json:"department_ids"`
+		PrimaryDeptID   string   `json:"primary_department_id"`
 	}
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
@@ -413,7 +414,7 @@ func (h *DocumentHandler) GetVersions(c echo.Context) error {
 	}
 
 	var versions []models.DocumentVersion
-	if err := tenantDB.Where("document_id = ?", id).Order("version_number desc").Find(&versions).Error; err != nil {
+	if err := tenantDB.Preload("UploadedBy").Where("document_id = ?", id).Order("version_number desc").Find(&versions).Error; err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to fetch versions"))
 	}
 
@@ -547,4 +548,3 @@ func (h *DocumentHandler) GetDocumentAccessLogs(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, response.Success(logs))
 }
-

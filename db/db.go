@@ -3,10 +3,9 @@ package db
 import (
 	"fmt"
 	"sync"
+	"time"
 
 	config "backend/pkg"
-	// config "backend"
-	// "Backend/pkg/config"
 
 	"go.uber.org/zap"
 	"gorm.io/driver/postgres"
@@ -22,22 +21,41 @@ type Manager struct {
 var instance *Manager
 var once sync.Once
 
-// Initialize sets up the database connection
+// Initialize sets up the application database connection using dims_app_user credentials.
+// dims_app_user has no BYPASSRLS so RLS policies are enforced on every query it issues.
 func Initialize(cfg *config.Config, logger *zap.SugaredLogger) error {
 	var err error
 	once.Do(func() {
 		instance = &Manager{}
 
-		// Build DSN for the unified database using individual components
-		dsn := buildDSN(cfg, "dims_main")
-		instance.db, err = connectDB(dsn, logger)
+		username, password := resolveAppCreds(cfg)
+		dsn := buildDSN(cfg, "dims_main", username, password)
+		instance.db, err = connectDB(dsn, cfg, logger)
 		if err != nil {
 			err = fmt.Errorf("failed to connect to database: %w", err)
 			return
 		}
-		logger.Info("Connected to database")
+		logger.Infow("Connected to database (app user)",
+			"user", username,
+			"max_open", cfg.DBPoolMaxOpen,
+			"max_idle", cfg.DBPoolMaxIdle,
+			"statement_timeout_ms", cfg.DBStatementTimeoutMs,
+		)
 	})
 	return err
+}
+
+// ConnectMigrationDB returns a one-shot connection as dims_migration_user (BYPASSRLS).
+// Used exclusively for RunMigrations and Seed at startup; caller must close the returned *gorm.DB.
+func ConnectMigrationDB(cfg *config.Config, logger *zap.SugaredLogger) (*gorm.DB, error) {
+	username, password := resolveMigrationCreds(cfg)
+	dsn := buildDSN(cfg, "dims_main", username, password)
+	db, err := connectDB(dsn, cfg, logger)
+	if err != nil {
+		return nil, fmt.Errorf("failed to connect as migration user: %w", err)
+	}
+	logger.Infow("Connected to database (migration user)", "user", username)
+	return db, nil
 }
 
 // GetDB returns the database connection (scoped by middleware with tenant_id)
@@ -61,18 +79,54 @@ func Close() error {
 	return nil
 }
 
-// buildDSN builds a PostgreSQL DSN for a given database name
-func buildDSN(cfg *config.Config, dbName string) string {
+// buildDSN builds a PostgreSQL DSN for a given database name and explicit credentials.
+// Appends statement_timeout (milliseconds) so any query that runs longer than
+// the configured budget is cancelled by Postgres rather than tying up a pool slot.
+func buildDSN(cfg *config.Config, dbName, username, password string) string {
 	sslMode := "disable"
 	if cfg.Env == "production" {
 		sslMode = "require"
 	}
-	return fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		cfg.DBUsername, cfg.DBPassword, cfg.DBHost, cfg.DBPort, dbName, sslMode)
+	stmtTimeout := cfg.DBStatementTimeoutMs
+	if stmtTimeout <= 0 {
+		stmtTimeout = 30000
+	}
+	return fmt.Sprintf(
+		"postgres://%s:%s@%s:%s/%s?sslmode=%s&statement_timeout=%d",
+		username, password, cfg.DBHost, cfg.DBPort, dbName, sslMode, stmtTimeout,
+	)
+}
+
+// resolveAppCreds returns the runtime DB credentials (dims_app_user), falling back
+// to the legacy single-role credentials when the per-role vars are absent.
+func resolveAppCreds(cfg *config.Config) (username, password string) {
+	username = cfg.DBAppUsername
+	if username == "" {
+		username = cfg.DBUsername
+	}
+	password = cfg.DBAppPassword
+	if password == "" {
+		password = cfg.DBPassword
+	}
+	return
+}
+
+// resolveMigrationCreds returns the migration DB credentials (dims_migration_user),
+// falling back to the legacy single-role credentials when unset.
+func resolveMigrationCreds(cfg *config.Config) (username, password string) {
+	username = cfg.DBMigrationUsername
+	if username == "" {
+		username = cfg.DBUsername
+	}
+	password = cfg.DBMigrationPassword
+	if password == "" {
+		password = cfg.DBPassword
+	}
+	return
 }
 
 // connectDB establishes a connection to a PostgreSQL database
-func connectDB(dsn string, logger *zap.SugaredLogger) (*gorm.DB, error) {
+func connectDB(dsn string, cfg *config.Config, logger *zap.SugaredLogger) (*gorm.DB, error) {
 	db, err := gorm.Open(postgres.Open(dsn), &gorm.Config{
 		DisableForeignKeyConstraintWhenMigrating: true,
 	})
@@ -80,16 +134,30 @@ func connectDB(dsn string, logger *zap.SugaredLogger) (*gorm.DB, error) {
 		return nil, err
 	}
 
-	// Configure connection pool
 	sqlDB, err := db.DB()
 	if err != nil {
 		return nil, err
 	}
 
-	sqlDB.SetMaxIdleConns(10)
-	sqlDB.SetMaxOpenConns(100)
+	maxOpen := cfg.DBPoolMaxOpen
+	if maxOpen <= 0 {
+		maxOpen = 25
+	}
+	maxIdle := cfg.DBPoolMaxIdle
+	if maxIdle <= 0 {
+		maxIdle = 5
+	}
+	if maxIdle > maxOpen {
+		maxIdle = maxOpen
+	}
 
-	// Test connection
+	sqlDB.SetMaxOpenConns(maxOpen)
+	sqlDB.SetMaxIdleConns(maxIdle)
+	// ConnMaxLifetime forces idle connections to be recycled hourly, which
+	// avoids long-lived connections accumulating server-side state and gives
+	// load balancers a chance to rebalance after a Postgres failover.
+	sqlDB.SetConnMaxLifetime(time.Hour)
+
 	if err := sqlDB.Ping(); err != nil {
 		return nil, err
 	}

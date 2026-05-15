@@ -72,9 +72,12 @@ func SeedDashboardCards(db *gorm.DB, tenantID string, logger *zap.SugaredLogger)
 			if gorm.ErrRecordNotFound == err {
 				if err := db.Create(&cardDef).Error; err != nil {
 					logger.Errorf("Failed to seed card definition %s: %v", cardDef.CardID, err)
-					continue
+					return err
 				}
 				logger.Infof("Seeded card definition: %s", cardDef.CardID)
+			} else {
+				logger.Errorf("Failed to query card definition %s: %v", cardDef.CardID, err)
+				return err
 			}
 		} else {
 			logger.Debugf("Card definition already exists: %s", cardDef.CardID)

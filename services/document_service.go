@@ -196,4 +196,3 @@ func (s *DocumentService) GetAccessLogs(db *gorm.DB, docID uuid.UUID) ([]models.
 	}
 	return logs, nil
 }
-

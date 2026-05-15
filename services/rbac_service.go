@@ -10,6 +10,19 @@ import (
 	"gorm.io/gorm"
 )
 
+// Role semantics in this service:
+//
+// Roles are PER-TENANT. The `roles` table carries a `tenant_id` column and
+// every system role (super_admin, admin, user) is seeded once per tenant.
+// Uniqueness is therefore (tenant_id, slug), not (slug). All callers must
+// pass a tenant-scoped *gorm.DB — the middleware-scoped session that already
+// carries WHERE tenant_id = ?. Do NOT introduce Session(&gorm.Session{NewDB: true})
+// here; that would strip the tenant scope and let one tenant address another
+// tenant's roles by slug collision.
+//
+// The same applies to permissions and role_permissions: scoped per tenant,
+// joined within the tenant boundary.
+
 type RBACService struct{}
 
 func NewRBACService() *RBACService {
@@ -53,7 +66,7 @@ func (s *RBACService) UpdateRolePermissions(db *gorm.DB, roleSlug string, permis
 
 	log.Printf("Looking up role with slug: %s", roleSlug)
 	var role models.Role
-	err := db.Session(&gorm.Session{NewDB: true}).Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
+	err := db.Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
 	if err != nil {
 		log.Printf("Error looking up role: %v", err)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -116,11 +129,17 @@ func (s *RBACService) UpdateRolePermissions(db *gorm.DB, roleSlug string, permis
 
 		log.Printf("Permissions to remove: %d, to add: %d", len(toRemove), len(toAdd))
 
-		// Remove permissions that are no longer needed
+		// Remove permissions that are no longer needed.
+		// tenant_id is included in the predicate as defense-in-depth: even though
+		// (role_id, permission_id) is unique within a tenant, raw SQL bypasses the
+		// gorm middleware's tenant scope, so we filter explicitly here.
 		if len(toRemove) > 0 {
 			for _, permID := range toRemove {
 				log.Printf("Removing permission: %s", permID.String())
-				if err := tx.Exec("DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?", role.ID, permID).Error; err != nil {
+				if err := tx.Exec(
+					"DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ? AND tenant_id = ?",
+					role.ID, permID, role.TenantID,
+				).Error; err != nil {
 					log.Printf("Error removing permission %s: %v", permID.String(), err)
 					return err
 				}
@@ -156,9 +175,9 @@ func (s *RBACService) GrantPermissionToRole(db *gorm.DB, roleSlug string, permis
 		return errors.New("system roles cannot be modified")
 	}
 
-	// Verify permission exists
+	// Verify permission exists (tenant scope applied by middleware-scoped db)
 	var perm models.Permission
-	if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ?", permissionID).First(&perm).Error; err != nil {
+	if err := db.Where("id = ?", permissionID).First(&perm).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Printf("[GrantPermissionToRole] Permission not found: %s", permissionID.String())
 			return fmt.Errorf("permission not found: %s", permissionID.String())
@@ -168,7 +187,7 @@ func (s *RBACService) GrantPermissionToRole(db *gorm.DB, roleSlug string, permis
 	log.Printf("[GrantPermissionToRole] Found permission: ID=%s, Code=%s", perm.ID.String(), perm.Code)
 
 	var role models.Role
-	err := db.Session(&gorm.Session{NewDB: true}).Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
+	err := db.Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("role not found: %s", roleSlug)
@@ -219,9 +238,9 @@ func (s *RBACService) RevokePermissionFromRole(db *gorm.DB, roleSlug string, per
 		return errors.New("system roles cannot be modified")
 	}
 
-	// Verify permission exists
+	// Verify permission exists (tenant scope applied by middleware-scoped db)
 	var perm models.Permission
-	if err := db.Session(&gorm.Session{NewDB: true}).Where("id = ?", permissionID).First(&perm).Error; err != nil {
+	if err := db.Where("id = ?", permissionID).First(&perm).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			log.Printf("[RevokePermissionFromRole] Permission not found: %s", permissionID.String())
 			return fmt.Errorf("permission not found: %s", permissionID.String())
@@ -231,7 +250,7 @@ func (s *RBACService) RevokePermissionFromRole(db *gorm.DB, roleSlug string, per
 	log.Printf("[RevokePermissionFromRole] Found permission: ID=%s, Code=%s", perm.ID.String(), perm.Code)
 
 	var role models.Role
-	err := db.Session(&gorm.Session{NewDB: true}).Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
+	err := db.Where("slug = ? AND is_system = ?", roleSlug, true).First(&role).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("role not found: %s", roleSlug)
@@ -241,8 +260,12 @@ func (s *RBACService) RevokePermissionFromRole(db *gorm.DB, roleSlug string, per
 	log.Printf("[RevokePermissionFromRole] Found role: ID=%s, Name=%s", role.ID.String(), role.Name)
 
 	return db.Transaction(func(tx *gorm.DB) error {
-		// Revoke the permission
-		result := tx.Exec("DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ?", role.ID, permissionID)
+		// Revoke the permission. tenant_id is included to ensure raw SQL stays
+		// inside the role's tenant boundary (cf. Task 1.4d in the hardening plan).
+		result := tx.Exec(
+			"DELETE FROM role_permissions WHERE role_id = ? AND permission_id = ? AND tenant_id = ?",
+			role.ID, permissionID, role.TenantID,
+		)
 		if result.Error != nil {
 			log.Printf("[RevokePermissionFromRole] Error deleting: %v", result.Error)
 			return result.Error
@@ -266,9 +289,12 @@ func (s *RBACService) RevokePermissionFromRole(db *gorm.DB, roleSlug string, per
 // Combines: base role permissions + override grants - override denials
 // Super admins get all tenant-scoped permissions (not cross-tenant)
 func (s *RBACService) ResolveUserPermissions(db *gorm.DB, tenantID string, userID uuid.UUID) ([]string, error) {
-	// Fetch user with permission overrides
+	// Fetch user with permission overrides. The middleware-scoped db already
+	// carries WHERE tenant_id = ?; the explicit predicate is kept as
+	// defense-in-depth so this stays correct if the function is ever called
+	// with a non-scoped db (e.g. from a background job).
 	var user models.User
-	err := db.Session(&gorm.Session{NewDB: true}).
+	err := db.
 		Preload("PermissionOverrides.Permission").
 		Where("tenant_id = ?", tenantID).
 		First(&user, userID).Error
@@ -294,11 +320,13 @@ func (s *RBACService) ResolveUserPermissions(db *gorm.DB, tenantID string, userI
 		return permCodes, nil
 	}
 
-	// Fetch role by slug to get permissions
+	// Fetch role by slug to get permissions. Roles are per-tenant so the
+	// middleware-scoped db's WHERE tenant_id = ? must remain in effect.
+	// We add an explicit tenant_id predicate as defense-in-depth.
 	var role models.Role
-	err = db.Session(&gorm.Session{NewDB: true}).
+	err = db.
 		Preload("Permissions").
-		Where("slug = ? AND is_system = ?", user.RoleSlug, true).
+		Where("tenant_id = ? AND slug = ? AND is_system = ?", tenantID, user.RoleSlug, true).
 		First(&role).Error
 	if err != nil {
 		return nil, errors.New("role not found for slug: " + user.RoleSlug)

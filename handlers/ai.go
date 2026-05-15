@@ -61,12 +61,12 @@ func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 	}
 
 	var actor models.User
-	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	actorDB := tenantDB
 	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	docDB := tenantDB
 	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
@@ -118,12 +118,12 @@ func (h *AIHandler) AnalyzeDocument(c echo.Context) error {
 	}
 
 	var actor models.User
-	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	actorDB := tenantDB
 	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	docDB := tenantDB
 	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
@@ -172,12 +172,12 @@ func (h *AIHandler) GetDocumentChartData(c echo.Context) error {
 	}
 
 	var actor models.User
-	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	actorDB := tenantDB
 	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
 
-	docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	docDB := tenantDB
 	doc, err := h.documentService.GetDocument(docDB, id, nil)
 	if err != nil {
 		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
@@ -258,13 +258,13 @@ func (h *AIHandler) Chat(c echo.Context) error {
 		}
 
 		var actor models.User
-		actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		actorDB := tenantDB
 		if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 			return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 		}
 
 		// Fetch the document
-		docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		docDB := tenantDB
 		doc, err := h.documentService.GetDocument(docDB, docID, nil)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, response.Error("Document not found"))
@@ -337,7 +337,7 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 		return c.JSON(http.StatusUnauthorized, response.Error("User ID not found in token"))
 	}
 
-	actorDB := tenantDB.Session(&gorm.Session{NewDB: true})
+	actorDB := tenantDB
 	if err := actorDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
 	}
@@ -348,7 +348,7 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 		if err != nil {
 			return c.JSON(http.StatusBadRequest, response.Error("Invalid document ID: "+idStr))
 		}
-		docDB := tenantDB.Session(&gorm.Session{NewDB: true})
+		docDB := tenantDB
 		doc, err := h.documentService.GetDocument(docDB, id, nil)
 		if err != nil {
 			return c.JSON(http.StatusNotFound, response.Error("Document not found: "+idStr))

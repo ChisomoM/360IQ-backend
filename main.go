@@ -41,11 +41,23 @@ func main() {
 		sugar.Fatalf("Configuration validation failed: %v", err)
 	}
 
-	// Initialize database connections
+	// Initialize runtime database connection (dims_app_user — no BYPASSRLS).
 	if err := db.Initialize(cfg, sugar); err != nil {
 		sugar.Fatalf("Failed to initialize database: %v", err)
 	}
 	defer db.Close()
+
+	// Open a separate migration connection (dims_migration_user — BYPASSRLS).
+	// Only used for schema migrations and seeding at startup; closed immediately after.
+	migrationDB, err := db.ConnectMigrationDB(cfg, sugar)
+	if err != nil {
+		sugar.Fatalf("Failed to connect migration database: %v", err)
+	}
+	defer func() {
+		if sqlDB, err := migrationDB.DB(); err == nil {
+			sqlDB.Close()
+		}
+	}()
 
 	// Initialize MinIO
 	minioClient := db.GetMinClient(cfg)
@@ -55,8 +67,12 @@ func main() {
 		sugar.Info("MinIO client initialized")
 	}
 
+	// Public MinIO client for presigned URL generation (uses MINIO_SERVER_URL).
+	// Optional — nil is fine, UploadService falls back to the internal client.
+	minioPublicClient := db.GetMinPublicClient(cfg)
+
 	// Initialize Services
-	uploadService := services.NewUploadService(minioClient, cfg)
+	uploadService := services.NewUploadService(minioClient, minioPublicClient, cfg)
 	emailService := services.NewEmailService(cfg)
 
 	// Inject dependencies into AuthService.
@@ -140,6 +156,8 @@ func main() {
 
 	signatureService := services.NewSignatureService(emailService)
 	signatureHandler := handlers.NewSignatureHandler(signatureService)
+	userSignatureService := services.NewUserSignatureService()
+	userSignatureHandler := handlers.NewUserSignatureHandler(userSignatureService)
 
 	hrService := services.NewHRService()
 	hrHandler := handlers.NewHRHandler(hrService)
@@ -173,14 +191,14 @@ func main() {
 	_ = emailService
 	_ = authHandler // Prevent unused variable error
 
-	// Run migrations
-	if err := db.RunMigrations(sugar); err != nil {
+	// Run migrations as dims_migration_user so RLS does not block DDL statements.
+	if err := db.RunMigrations(migrationDB, sugar); err != nil {
 		sugar.Fatalf("Failed to run migrations: %v", err)
 	}
 
 	// Run seeding (In development and staging)
 	if cfg.Env == "development" || cfg.Env == "staging" {
-		if err := db.Seed(cfg, sugar); err != nil {
+		if err := db.Seed(migrationDB, cfg, sugar); err != nil {
 			sugar.Warnf("Failed to run seeding: %v", err)
 		}
 	}
@@ -205,6 +223,7 @@ func main() {
 		wfHandler,
 		aiHandler,
 		signatureHandler,
+		userSignatureHandler,
 		hrHandler,
 		dashboardHandler,
 		// RBAC Redesign Handlers

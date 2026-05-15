@@ -15,10 +15,6 @@ import (
 func JWTMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 	return func(next echo.HandlerFunc) echo.HandlerFunc {
 		return func(c echo.Context) error {
-			if alreadyParsed, _ := c.Get("jwt_pre_parsed").(bool); alreadyParsed {
-				return next(c) // Claims already validated and in context
-			}
-
 			authHeader := c.Request().Header.Get("Authorization")
 			if authHeader == "" {
 				return c.JSON(http.StatusUnauthorized, map[string]string{"error": "Missing authorization header"})
@@ -61,11 +57,7 @@ func JWTMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			c.Set("email", claims["email"])
 			c.Set("role", claims["role"])
 			c.Set("level", claims["level"])
-
-			// Extract tenant_id from JWT if present (for tenant users)
-			if tenantID, ok := claims["tenant_id"].(string); ok && tenantID != "" {
-				c.Set("jwt_tenant_id", tenantID)
-			}
+			c.Set("tenant_id", claims["tenant_id"])
 
 			return next(c)
 		}
