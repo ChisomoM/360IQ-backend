@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/tenants"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupTenantRoutes(api *echo.Group, h *handlers.TenantHandler) {
+func (r *Router) setupTenantRoutes(api *echo.Group, h tenants.Handler) {
 	// Tenant-specific settings (Requires normal login + settings permission)
 	tenant := api.Group("/tenant")
 	{

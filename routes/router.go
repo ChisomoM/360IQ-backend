@@ -3,6 +3,21 @@ package routes
 import (
 	"backend/handlers"
 	internalMiddleware "backend/middleware"
+	"backend/modules/admin"
+	"backend/modules/ai"
+	"backend/modules/analytics"
+	"backend/modules/audit"
+	"backend/modules/auth"
+	"backend/modules/calendar"
+	"backend/modules/chat"
+	"backend/modules/dashboard"
+	"backend/modules/departments"
+	"backend/modules/documents"
+	"backend/modules/hr"
+	"backend/modules/maker_checker"
+	"backend/modules/signatures"
+	"backend/modules/tenants"
+	"backend/modules/workflows"
 	config "backend/pkg"
 	"time"
 
@@ -34,30 +49,30 @@ func NewRouter(e *echo.Echo, cfg *config.Config, logger *zap.SugaredLogger) *Rou
 }
 
 func (r *Router) Setup(
-	authHandler *handlers.AuthHandler,
+	authHandler auth.Handler,
 	userHandler *handlers.UserHandler,
-	documentHandler *handlers.DocumentHandler,
+	documentHandler documents.Handler,
 	roleHandler *handlers.RoleHandler,
-	analyticsHandler *handlers.AnalyticsHandler,
-	tenantHandler *handlers.TenantHandler,
-	auditHandler *handlers.AuditHandler,
-	deptHandler *handlers.DepartmentHandler,
-	wfHandler *handlers.WorkflowHandler,
-	aiHandler *handlers.AIHandler,
-	signatureHandler *handlers.SignatureHandler,
+	analyticsHandler analytics.Handler,
+	tenantHandler tenants.Handler,
+	auditHandler audit.Handler,
+	deptHandler departments.Handler,
+	wfHandler workflows.Handler,
+	aiHandler ai.Handler,
+	signatureHandler signatures.Handler,
 	userSignatureHandler *handlers.UserSignatureHandler,
-	hrHandler *handlers.HRHandler,
-	dashboardHandler *handlers.DashboardHandler,
+	hrHandler hr.Handler,
+	dashboardHandler dashboard.Handler,
 	// RBAC Redesign Handlers
 	rbacHandler *handlers.RBACHandler,
 	permissionHandler *handlers.PermissionHandler,
 	userOverrideHandler *handlers.UserOverrideHandler,
 	userDepartmentHandler *handlers.UserDepartmentHandler,
-	adminUserHandler *handlers.AdminUserHandler,
-	makerCheckerHandler *handlers.MakerCheckerHandler,
+	adminUserHandler admin.Handler,
+	makerCheckerHandler maker_checker.Handler,
 	// AI Chat & Calendar Handlers
-	chatHandler *handlers.ChatHandler,
-	calendarOAuthHandler *handlers.CalendarOAuthHandler,
+	chatHandler chat.Handler,
+	calendarOAuthHandler calendar.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -112,13 +127,13 @@ func (r *Router) Setup(
 			tenantID = v.(string)
 		}
 		return c.JSON(200, map[string]interface{}{
-			"status":       "ok",
-			"service":      "DIMS Backend",
-			"tenant":       tenantID,
-			"timestamp":    time.Now().UTC(),
-			"started_at":   startupTime.UTC(),
-			"uptime_secs":  int64(time.Since(startupTime).Seconds()),
-			"environment":  r.Config.Env,
+			"status":      "ok",
+			"service":     "DIMS Backend",
+			"tenant":      tenantID,
+			"timestamp":   time.Now().UTC(),
+			"started_at":  startupTime.UTC(),
+			"uptime_secs": int64(time.Since(startupTime).Seconds()),
+			"environment": r.Config.Env,
 		})
 	})
 
@@ -129,9 +144,9 @@ func (r *Router) Setup(
 	authRateLimiter := middleware.RateLimiterWithConfig(middleware.RateLimiterConfig{
 		Store: middleware.NewRateLimiterMemoryStoreWithConfig(
 			middleware.RateLimiterMemoryStoreConfig{
-				Rate:      5,                // 5 requests per second sustained
-				Burst:     10,               // allow short bursts up to 10
-				ExpiresIn: 3 * time.Minute,  // forget idle IPs after 3 min
+				Rate:      5,               // 5 requests per second sustained
+				Burst:     10,              // allow short bursts up to 10
+				ExpiresIn: 3 * time.Minute, // forget idle IPs after 3 min
 			},
 		),
 		IdentifierExtractor: func(c echo.Context) (string, error) {
@@ -169,7 +184,7 @@ func (r *Router) Setup(
 	r.setupDepartmentRoutes(api, deptHandler)
 	r.setupWorkflowRoutes(api, wfHandler)
 	r.setupAIRoutes(api, aiHandler)
-	r.setupSignatureRoutes(api, signatureHandler, userSignatureHandler)
+	r.setupSignatureRoutes(api, signatureHandler)
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 	r.setupChatRoutes(api, chatHandler)
 

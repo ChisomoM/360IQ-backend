@@ -10,7 +10,25 @@ import (
 
 	"backend/db"
 	"backend/external/clients"
+	"backend/global"
 	"backend/handlers"
+	"backend/modules/admin"
+	"backend/modules/ai"
+	"backend/modules/analytics"
+	"backend/modules/audit"
+	"backend/modules/auth"
+	"backend/modules/calendar"
+	"backend/modules/chat"
+	"backend/modules/dashboard"
+	"backend/modules/departments"
+	"backend/modules/documents"
+	"backend/modules/hr"
+	"backend/modules/maker_checker"
+	"backend/modules/rbac"
+	"backend/modules/signatures"
+	"backend/modules/tenants"
+	"backend/modules/users"
+	"backend/modules/workflows"
 	config "backend/pkg"
 	"backend/routes"
 	"backend/services"
@@ -75,39 +93,12 @@ func main() {
 	uploadService := services.NewUploadService(minioClient, minioPublicClient, cfg)
 	emailService := services.NewEmailService(cfg)
 
-	// Inject dependencies into AuthService.
-	// Note: We need a way to pass the *current* tenant DB to AuthService for each request,
-	// or AuthService needs to handle Tenant DB resolving.
-	// CURRENT ARCHITECTURE LIMITATION:
-	// The services are initialized once at startup, but Tenant DBs are dynamic per request.
-	// SOLUTION:
-	// 1. Handlers should resolve TenantDB from Context and pass it to Service methods?
-	// 2. OR Valid for Monolith: AuthService takes DB in method calls?
-	// 3. OR Scoped instantiation in Handler?
-	//
-	// Given the existing pattern in `db.Seed` where DB is passed:
-	// Let's modify AuthService to accept DB in methods or create instances per request?
-	//
-	// DECISION: Make AuthService stateless regarding DB, pass DB to methods OR
-	// Make NewAuthService take a "DB Provider" function?
-	//
-	// Actually, `internal/middleware/tenant.go` sets the db in context.
-	// Let's refactor `AuthService` to NOT take `db` in struct, but accept `*gorm.DB` in methods?
-	// OR for now, since we are doing a "Phase 2" migration, let's keep it simple:
-	// Initialize AuthService with nil DB and rely on handlers to set it?
-	// No, that's messy.
-	//
-	// Alternative: `Handler` calls `db.GetTenantDB(c)` and passes it to `Service`?
-	// Yes, that is the cleanest way for multi-tenancy.
-	//
-	// Checking `AuthService` implementation... it currently takes `db *gorm.DB` in struct.
-	// I will update `AuthService` to be request-scoped OR change methods to accept DB.
-	//
-	// Let's instantiate `AuthService` inside the handler for now, or pass DB to methods.
-	// Since I already wrote `AuthService` with `db` struct field,
-	// authService methods should ideally resolve TenantDB from Context.
+	// Phase 0: Initialize shared App infrastructure (global across all modules)
+	// This holds only infrastructure services (email, upload, config, logger) — never DB.
+	app := global.New(cfg, sugar, emailService, uploadService)
+	sugar.Info("App infrastructure initialized (email, upload, config, logger)")
 
-	// Initialize Auth Components
+	// Inject dependencies into AuthService.
 	pdfService := services.NewPDFService()
 	documentService := services.NewDocumentService()
 	userService := services.NewUserService()
@@ -126,19 +117,21 @@ func main() {
 	wfService := services.NewWorkflowService(emailService)
 	wfHandler := handlers.NewWorkflowHandler(wfService)
 
-	analyticsService := services.NewAnalyticsService()
-	analyticsHandler := handlers.NewAnalyticsHandler(analyticsService)
+	// Phase 2: Analytics module (modular pattern — service receives app, not individual services)
+	analyticsHandler := analytics.NewHandler(analytics.NewService(app))
+
+	// Phase 3: Users, RBAC, Auth modules
+	// These replace the legacy concrete handler types for auth routes and expose
+	// PermissionChecker for future middleware integration.
+	authModuleHandler := auth.NewHandler(auth.NewService(app))
+	_ = users.NewHandler(users.NewService(app)) // ready for route migration
+	_ = rbac.NewService(app)                    // PermissionChecker available for middleware
 
 	dashboardService := services.NewDashboardService()
-	dashboardHandler := handlers.NewDashboardHandler(dashboardService)
 
 	tenantService := services.NewTenantService(cfg, sugar)
 	AvecAdminService := services.NewAvecAdminService(cfg, sugar)
 	tenantHandler := handlers.NewTenantHandler(tenantService, AvecAdminService, uploadService)
-
-	auditHandler := handlers.NewAuditHandler()
-
-	// AI Stack — Claude is primary, Gemini is automatic fallback.
 	// Keys are hardcoded in the client constructors for testing; env vars override them.
 	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
 	claudeModel := "claude-sonnet-4-6"
@@ -158,6 +151,12 @@ func main() {
 	signatureHandler := handlers.NewSignatureHandler(signatureService)
 	userSignatureService := services.NewUserSignatureService()
 	userSignatureHandler := handlers.NewUserSignatureHandler(userSignatureService)
+
+	// Phase 4: Documents, Workflows, Signatures modules (delegation shims)
+	// Each wraps the corresponding legacy handler(s); logic migrates in Phase 6.
+	documentModuleHandler := documents.NewHandler(documentHandler)
+	workflowModuleHandler := workflows.NewHandler(wfHandler)
+	signatureModuleHandler := signatures.NewHandler(signatureHandler, userSignatureHandler)
 
 	hrService := services.NewHRService()
 	hrHandler := handlers.NewHRHandler(hrService)
@@ -186,10 +185,23 @@ func main() {
 	calendarOAuthHandler := handlers.NewCalendarOAuthHandler(googleOAuthService, sugar)
 	chatHandler := handlers.NewChatHandler(chatService, sugar)
 
+	// Phase 5: Remaining 10 modules (Phase 6: migrating to independent service/handler)
+	// Modules with extracted logic use new independent services.
+	auditModuleHandler := audit.NewHandler(audit.NewService())
+	dashboardModuleHandler := dashboard.NewHandler(dashboard.NewService(dashboardService))
+	departmentModuleHandler := departments.NewHandler(deptHandler)
+	hrModuleHandler := hr.NewHandler(hrHandler)
+	tenantModuleHandler := tenants.NewHandler(tenantHandler)
+	aiModuleHandler := ai.NewHandler(aiHandler)
+	chatModuleHandler := chat.NewHandler(chatHandler)
+	calendarModuleHandler := calendar.NewHandler(calendarOAuthHandler)
+	makerCheckerModuleHandler := maker_checker.NewHandler(makerCheckerHandler)
+	adminUserModuleHandler := admin.NewHandler(adminUserHandler)
+
 	// Prevent unused variable error until handlers are implemented
 	_ = uploadService
 	_ = emailService
-	_ = authHandler // Prevent unused variable error
+	_ = authHandler // kept for authService dependencies; routes now use authModuleHandler
 
 	// Run migrations as dims_migration_user so RLS does not block DDL statements.
 	if err := db.RunMigrations(migrationDB, sugar); err != nil {
@@ -212,30 +224,30 @@ func main() {
 	routes.SetStartupTime(serverStartTime)
 	router := routes.NewRouter(e, cfg, sugar)
 	router.Setup(
-		authHandler,
+		authModuleHandler,
 		userHandler,
-		documentHandler,
+		documentModuleHandler,
 		roleHandler,
 		analyticsHandler,
-		tenantHandler,
-		auditHandler,
-		deptHandler,
-		wfHandler,
-		aiHandler,
-		signatureHandler,
+		tenantModuleHandler,
+		auditModuleHandler,
+		departmentModuleHandler,
+		workflowModuleHandler,
+		aiModuleHandler,
+		signatureModuleHandler,
 		userSignatureHandler,
-		hrHandler,
-		dashboardHandler,
+		hrModuleHandler,
+		dashboardModuleHandler,
 		// RBAC Redesign Handlers
 		rbacHandler,
 		permissionHandler,
 		userOverrideHandler,
 		userDepartmentHandler,
-		adminUserHandler,
-		makerCheckerHandler,
+		adminUserModuleHandler,
+		makerCheckerModuleHandler,
 		// AI Chat & Calendar Handlers
-		chatHandler,
-		calendarOAuthHandler,
+		chatModuleHandler,
+		calendarModuleHandler,
 	)
 
 	// Graceful shutdown

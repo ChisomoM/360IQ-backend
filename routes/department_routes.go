@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/departments"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupDepartmentRoutes(api *echo.Group, h *handlers.DepartmentHandler) {
+func (r *Router) setupDepartmentRoutes(api *echo.Group, h departments.Handler) {
 	departments := api.Group("/departments")
 	{
 		departments.POST("", h.CreateDepartment, middleware.RequirePermission("departments.create"))

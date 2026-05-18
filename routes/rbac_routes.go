@@ -3,6 +3,8 @@ package routes
 import (
 	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/admin"
+	"backend/modules/maker_checker"
 
 	"github.com/labstack/echo/v4"
 )
@@ -14,8 +16,8 @@ func (r *Router) setupRBACRoutes(
 	permissionHandler *handlers.PermissionHandler,
 	userOverrideHandler *handlers.UserOverrideHandler,
 	userDepartmentHandler *handlers.UserDepartmentHandler,
-	adminUserHandler *handlers.AdminUserHandler,
-	makerCheckerHandler *handlers.MakerCheckerHandler,
+	adminUserHandler admin.Handler,
+	makerCheckerHandler maker_checker.Handler,
 ) {
 	// Self-service: any authenticated user can fetch their own resolved permissions.
 	// No RequirePermission guard — JWTMiddleware on the api group is sufficient.

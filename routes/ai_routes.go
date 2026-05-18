@@ -1,12 +1,12 @@
 package routes
 
 import (
-	"backend/handlers"
+	"backend/modules/ai"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupAIRoutes(api *echo.Group, h *handlers.AIHandler) {
+func (r *Router) setupAIRoutes(api *echo.Group, h ai.Handler) {
 	docs := api.Group("/documents")
 	docs.POST("/:id/summarize", h.SummarizeDocument)
 	docs.POST("/:id/analyze", h.AnalyzeDocument)

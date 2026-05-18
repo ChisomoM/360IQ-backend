@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/signatures"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupSignatureRoutes(api *echo.Group, h *handlers.SignatureHandler, ush *handlers.UserSignatureHandler) {
+func (r *Router) setupSignatureRoutes(api *echo.Group, h signatures.Handler) {
 	sigs := api.Group("/signatures")
 	sigs.POST("/request", h.RequestSignature, middleware.RequirePermission("documents.sign"))
 	sigs.POST("/:id/sign", h.Sign, middleware.RequirePermission("documents.sign"))
@@ -17,8 +17,8 @@ func (r *Router) setupSignatureRoutes(api *echo.Group, h *handlers.SignatureHand
 
 	// Saved signature assets — personal to the authenticated user, no extra permission required.
 	me := api.Group("/me/signatures")
-	me.GET("", ush.ListMySignatures)
-	me.POST("", ush.SaveMySignature)
-	me.PATCH("/:id/default", ush.SetDefaultSignature)
-	me.DELETE("/:id", ush.DeleteMySignature)
+	me.GET("", h.ListMySignatures)
+	me.POST("", h.SaveMySignature)
+	me.PATCH("/:id/default", h.SetDefaultSignature)
+	me.DELETE("/:id", h.DeleteMySignature)
 }

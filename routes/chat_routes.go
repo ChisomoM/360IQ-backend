@@ -1,12 +1,12 @@
 package routes
 
 import (
-	"backend/handlers"
+	"backend/modules/chat"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupChatRoutes(api *echo.Group, h *handlers.ChatHandler) {
+func (r *Router) setupChatRoutes(api *echo.Group, h chat.Handler) {
 	chat := api.Group("/chat")
 	chat.POST("/search", h.Search)
 	chat.POST("/details", h.Details)

@@ -77,11 +77,11 @@ func seedDefaultTenant(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogge
 		if gorm.ErrRecordNotFound == err {
 			// Create default branding with semantic colors
 			defaultBranding := models.TenantBranding{
-				PrimaryColor:     "#1e5631",   // Green
-				SecondaryColor:   "#febb00",   // Gold/Yellow
-				AccentColor:      "#172E70",   // Dark Blue
-				DestructiveColor: "#dc2626",   // Red
-				SuccessColor:     "#10b981",   // Emerald Green
+				PrimaryColor:     "#1e5631", // Green
+				SecondaryColor:   "#febb00", // Gold/Yellow
+				AccentColor:      "#172E70", // Dark Blue
+				DestructiveColor: "#dc2626", // Red
+				SuccessColor:     "#10b981", // Emerald Green
 				ShortName:        namePrefix,
 				LongName:         namePrefix,
 				Tagline:          "Professional Services",

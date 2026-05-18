@@ -1,15 +1,15 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/hr"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupHRRoutes(publicAPI *echo.Group, api *echo.Group, h *handlers.HRHandler) {
+func (r *Router) setupHRRoutes(unprotectedAPI *echo.Group, api *echo.Group, h hr.Handler) {
 	// Public route — no JWT required (staff self-onboarding portal)
-	publicAPI.POST("/hr/applications", h.SubmitApplication)
+	unprotectedAPI.POST("/hr/applications", h.SubmitApplication)
 
 	hr := api.Group("/hr")
 

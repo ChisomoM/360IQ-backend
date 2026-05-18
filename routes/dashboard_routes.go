@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/dashboard"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupDashboardRoutes(api *echo.Group, h *handlers.DashboardHandler) {
+func (r *Router) setupDashboardRoutes(api *echo.Group, h dashboard.Handler) {
 	dashboard := api.Group("/dashboard")
 	{
 		// Get visible cards for the logged-in user (based on their permissions)

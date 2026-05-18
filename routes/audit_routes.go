@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/audit"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupAuditRoutes(api *echo.Group, h *handlers.AuditHandler) {
+func (r *Router) setupAuditRoutes(api *echo.Group, h audit.Handler) {
 	audit := api.Group("/audit")
 	{
 		// Viewing logs requires permission

@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/workflows"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupWorkflowRoutes(api *echo.Group, h *handlers.WorkflowHandler) {
+func (r *Router) setupWorkflowRoutes(api *echo.Group, h workflows.Handler) {
 	workflows := api.Group("/workflows")
 	{
 		workflows.GET("", h.ListWorkflows, middleware.RequirePermission("workflows.read"))

@@ -1,15 +1,15 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/tenants"
 
 	"github.com/labstack/echo/v4"
 )
 
 // setupControlHubRoutes registers ControlHub routes
 // These routes are separate from tenant routes and manage client/tenant provisioning
-func (r *Router) setupControlHubRoutes(e *echo.Echo, tenantHandler *handlers.TenantHandler) {
+func (r *Router) setupControlHubRoutes(e *echo.Echo, tenantHandler tenants.Handler) {
 	// ControlHub Auth — completely separate authentication system
 	// Uses /controlhub/auth path (without /api/v1) to distinguish from tenant auth
 	auth := e.Group("/controlhub/auth")

@@ -1,13 +1,13 @@
 package routes
 
 import (
-	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/documents"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupDocumentRoutes(api *echo.Group, h *handlers.DocumentHandler) {
+func (r *Router) setupDocumentRoutes(api *echo.Group, h documents.Handler) {
 	documents := api.Group("/documents")
 	{
 		// New UNIDIMS DMS Endpoints

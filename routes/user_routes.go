@@ -3,11 +3,13 @@ package routes
 import (
 	"backend/handlers"
 	"backend/middleware"
+	"backend/modules/auth"
+	"backend/modules/documents"
 
 	"github.com/labstack/echo/v4"
 )
 
-func (r *Router) setupUserRoutes(api *echo.Group, userHandler *handlers.UserHandler, authHandler *handlers.AuthHandler, documentHandler *handlers.DocumentHandler) {
+func (r *Router) setupUserRoutes(api *echo.Group, userHandler *handlers.UserHandler, authHandler auth.Handler, documentHandler documents.Handler) {
 	api.GET("/auth/me", authHandler.Me)
 
 	users := api.Group("/users")
