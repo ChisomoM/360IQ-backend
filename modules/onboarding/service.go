@@ -981,6 +981,35 @@ func (s *service) PreviewInvitation(dbConn *gorm.DB, token string) (*InvitationP
 	return resp, nil
 }
 
+// LatestDebug finds the most recent pending setup token for demo purposes.
+func (s *service) LatestDebug(dbConn *gorm.DB) (*InvitationPreviewResponse, error) {
+	var invite models.OnboardingInvitation
+	if err := dbConn.Where("status = ?", "PENDING_SIGNUP").Order("created_at desc").First(&invite).Error; err != nil {
+		return nil, errors.New("no pending onboarding invitations found")
+	}
+
+	var req models.OnboardingRequest
+	if err := dbConn.Where("tenant_id = ?", invite.TenantID).First(&req).Error; err != nil {
+		return nil, errors.New("associated onboarding request not found")
+	}
+
+	resp := &InvitationPreviewResponse{
+		Valid:       true,
+		Email:       invite.Email,
+		CompanyName: req.CompanyName,
+		Token:       invite.Token,
+	}
+
+	var existingUser models.User
+	if err := dbConn.Where("email = ? AND tenant_id = ?", strings.ToLower(invite.Email), invite.TenantID).First(&existingUser).Error; err == nil {
+		resp.ExistingAccount = true
+		resp.FirstName = existingUser.FirstName
+		resp.LastName = existingUser.LastName
+	}
+
+	return resp, nil
+}
+
 // ClaimInvitation processes tokens to configure primary administrator logins.
 func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) error {
 	var invite models.OnboardingInvitation

@@ -274,3 +274,14 @@ func (h *handler) ClaimInvitation(c echo.Context) error {
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Account claimed and configured successfully", nil))
 }
+
+func (h *handler) LatestDebug(c echo.Context) error {
+	dbConn := c.Get("db").(*gorm.DB)
+
+	dto, err := h.service.LatestDebug(dbConn)
+	if err != nil {
+		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
+	}
+
+	return c.JSON(http.StatusOK, response.Success(dto))
+}
