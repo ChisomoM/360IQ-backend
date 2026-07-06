@@ -11,8 +11,7 @@ import (
 // to sales pipeline, account-based marketing, and contract management features.
 type OnboardingRequest struct {
 	BaseModel
-	TenantID string  `json:"tenant_id" gorm:"uniqueIndex;not null"`
-	Tenant   *Tenant `json:"-" gorm:"foreignKey:TenantID;references:ID"`
+	TenantID string `json:"tenant_id" gorm:"uniqueIndex;not null"`
 
 	// Company details
 	CompanyName        string `json:"company_name" gorm:"not null"`
