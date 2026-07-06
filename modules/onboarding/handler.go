@@ -1,10 +1,12 @@
 package onboarding
 
 import (
+	"backend/db"
 	"backend/pkg/response"
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -140,6 +142,29 @@ func (h *handler) AdminList(c echo.Context) error {
 	})
 }
 
+func (h *handler) InitiateOnboarding(c echo.Context) error {
+	dbConn := c.Get("db").(*gorm.DB)
+
+	var req struct {
+		CompanyName  string `json:"company_name"`
+		ContactEmail string `json:"contact_email"`
+	}
+	if err := c.Bind(&req); err != nil {
+		return c.JSON(http.StatusBadRequest, response.Error("Invalid initiation payload"))
+	}
+
+	if strings.TrimSpace(req.CompanyName) == "" || strings.TrimSpace(req.ContactEmail) == "" {
+		return c.JSON(http.StatusBadRequest, response.Error("Company name and contact email are required"))
+	}
+
+	res, err := h.service.InitiateOnboarding(dbConn, req.CompanyName, req.ContactEmail)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
+	}
+
+	return c.JSON(http.StatusCreated, response.Success(res))
+}
+
 func (h *handler) AdminGet(c echo.Context) error {
 	dbConn := c.Get("db").(*gorm.DB)
 	id := c.Param("id")
@@ -247,8 +272,10 @@ func (h *handler) AdminDownloadDocument(c echo.Context) error {
 	return c.Blob(http.StatusOK, "application/octet-stream", data)
 }
 
+// PreviewInvitation runs on a public route: no JWT or TenantMiddleware, so the
+// context has no scoped "db". The invitation token itself scopes the lookup.
 func (h *handler) PreviewInvitation(c echo.Context) error {
-	dbConn := c.Get("db").(*gorm.DB)
+	dbConn := db.GetDB()
 	token := c.QueryParam("token")
 
 	dto, err := h.service.PreviewInvitation(dbConn, token)
@@ -259,8 +286,10 @@ func (h *handler) PreviewInvitation(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.Success(dto))
 }
 
+// ClaimInvitation runs on a public route: no JWT or TenantMiddleware, so the
+// context has no scoped "db". The invitation token itself scopes the claim.
 func (h *handler) ClaimInvitation(c echo.Context) error {
-	dbConn := c.Get("db").(*gorm.DB)
+	dbConn := db.GetDB()
 
 	var req ClaimInvitationRequest
 	if err := c.Bind(&req); err != nil {
@@ -276,7 +305,7 @@ func (h *handler) ClaimInvitation(c echo.Context) error {
 }
 
 func (h *handler) LatestDebug(c echo.Context) error {
-	dbConn := c.Get("db").(*gorm.DB)
+	dbConn := db.GetDB()
 
 	dto, err := h.service.LatestDebug(dbConn)
 	if err != nil {
