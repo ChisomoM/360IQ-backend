@@ -531,7 +531,7 @@ func (s *DashboardService) CreateCardDefinition(
 
 	// Create the card definition
 	card := models.DashboardCardDefinition{
-		TenantBaseModel:     models.TenantBaseModel{TenantID: tenantID},
+		TenantID:            tenantID,
 		CardID:              cardID,
 		Title:               req.Title,
 		Description:         req.Description,
