@@ -36,6 +36,7 @@ func (r *Router) setupOnboardingRoutes(
 	admin.Use(middleware.ControlHubOnly())
 	{
 		admin.GET("", onboardingHandler.AdminList)
+		admin.POST("/initiate", onboardingHandler.InitiateOnboarding)
 		admin.GET("/export", onboardingHandler.AdminExport)
 		admin.GET("/documents/download", onboardingHandler.AdminDownloadDocument)
 		admin.GET("/:id", onboardingHandler.AdminGet)

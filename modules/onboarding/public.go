@@ -19,6 +19,7 @@ type Service interface {
 
 	// Admin review flow (ControlHub)
 	AdminList(db *gorm.DB, stateFilter, listScope string, page int, pageSize int) ([]OnboardingResponse, int64, error)
+	InitiateOnboarding(db *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error)
 	AdminGet(db *gorm.DB, requestID string) (*OnboardingResponse, error)
 	AdminTransition(db *gorm.DB, requestID string, adminUserID string, req AdminTransitionRequest) (*OnboardingResponse, error)
 	AdminVerifyDocument(db *gorm.DB, documentID string, adminUserID string, req VerifyDocumentRequest) (*DocumentDTO, error)
@@ -44,6 +45,7 @@ type Handler interface {
 
 	// ControlHub admin endpoints
 	AdminList(c echo.Context) error
+	InitiateOnboarding(c echo.Context) error
 	AdminGet(c echo.Context) error
 	AdminTransition(c echo.Context) error
 	AdminVerifyDocument(c echo.Context) error

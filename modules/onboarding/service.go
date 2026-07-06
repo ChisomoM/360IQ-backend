@@ -294,8 +294,9 @@ func syncTenantFromOnboarding(tx *gorm.DB, request models.OnboardingRequest, act
 func (s *service) seedTenantMetadata(tx *gorm.DB, tenantID string) error {
 	s.app.Logger.Infof("[Onboarding] Seeding tenant metadata for: %s", tenantID)
 
-	// 1. Seed RBAC redesign permissions & system roles
-	if err := db.SeedRBACRedesign(tx, tenantID, s.app.Config, s.app.Logger); err != nil {
+	// 1. Seed RBAC redesign permissions & system roles.
+	// No demo admin — the real admin is created when the invitation is claimed.
+	if err := db.SeedRBACRedesign(tx, tenantID, s.app.Config, s.app.Logger, false); err != nil {
 		return fmt.Errorf("failed to seed RBAC roles/permissions: %w", err)
 	}
 
@@ -592,6 +593,74 @@ func (s *service) GetDocumentBytes(dbConn *gorm.DB, bucket, object, tenantID str
 	}
 
 	return data, nil
+}
+
+// InitiateOnboarding provisions a new tenant and generates a pending onboarding request and claim setup token.
+func (s *service) InitiateOnboarding(dbConn *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
+	tenant := models.Tenant{
+		Name:   companyName,
+		Status: "inactive", // inactive until onboarding request is APPROVED & ACTIVE!
+		Type:   "company",
+		Config: "{}",
+		Features: "{}",
+	}
+	tenant.ID = uuid.New()
+	if err := dbConn.Create(&tenant).Error; err != nil {
+		return nil, fmt.Errorf("failed to create tenant: %v", err)
+	}
+	tenantID := tenant.ID.String()
+
+	// Seed roles, permissions, and dashboards now so the claimed admin account
+	// can be created later — users.role_slug has an FK onto the tenant's roles.
+	if err := s.seedTenantMetadata(dbConn, tenantID); err != nil {
+		return nil, fmt.Errorf("failed to seed tenant metadata: %v", err)
+	}
+
+	req := models.OnboardingRequest{
+		TenantID:           tenantID,
+		CompanyName:        companyName,
+		CompanyType:        "company",
+		ContactEmail:       contactEmail,
+		State:              "REGISTERED",
+	}
+	req.ID = uuid.New()
+	if err := dbConn.Create(&req).Error; err != nil {
+		return nil, fmt.Errorf("failed to create onboarding request: %v", err)
+	}
+
+	tokenBytes := make([]byte, 32)
+	_, _ = rand.Read(tokenBytes)
+	token := hex.EncodeToString(tokenBytes)
+
+	invitation := models.OnboardingInvitation{
+		TenantID:  tenantID,
+		Email:     contactEmail,
+		Token:     token,
+		ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
+		Status:    "PENDING_SIGNUP",
+	}
+	invitation.ID = uuid.New()
+	if err := dbConn.Create(&invitation).Error; err != nil {
+		return nil, fmt.Errorf("failed to create onboarding invitation: %v", err)
+	}
+
+	setupLink := fmt.Sprintf("%s/onboarding/claim?token=%s", s.frontendBaseURL(), token)
+	resp := toOnboardingResponse(dbConn, req, nil, false, true, false, s.frontendBaseURL())
+	resp.AdminSetupLink = setupLink
+
+	_ = s.app.Email.SendEmail(
+		contactEmail,
+		"360IQ B2B CRM: Setup Your Corporate Admin Credentials",
+		fmt.Sprintf(
+			"Dear Administrator,\n\nA corporate workspace has been provisioned for '%s'.\n\n1. Setup your admin account:\n%s\n\n2. Log in to dashboard:\n%s/login\n\nThis setup link is valid for 7 days.",
+			companyName, setupLink, s.frontendBaseURL(),
+		),
+	)
+
+	s.writeAuditLog(dbConn, tenantID, "INITIATED", "onboarding_requests", req.ID.String(),
+		"Onboarding request initiated by platform administrator")
+
+	return resp, nil
 }
 
 // AdminList lists onboarding requests with optional filters.
