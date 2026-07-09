@@ -261,6 +261,9 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		&models.OnboardingRequest{},
 		&models.OnboardingDocument{},
 		&models.OnboardingInvitation{},
+		&models.Account{},
+		&models.BusinessUnit{},
+		&models.Contact{},
 	); err != nil {
 		return fmt.Errorf("failed to create RBAC redesign and onboarding tables: %w", err)
 	}
