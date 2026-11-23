@@ -53,7 +53,13 @@ func JWTMiddleware(cfg *config.Config) echo.MiddlewareFunc {
 			}
 
 			// Set claims to context
-			c.Set("user_id", claims["sub"])
+			// "sub" is the standard claim; fall back to "user_id" for tokens
+			// issued by the auth module before it set "sub".
+			userID := claims["sub"]
+			if userID == nil {
+				userID = claims["user_id"]
+			}
+			c.Set("user_id", userID)
 			c.Set("email", claims["email"])
 			c.Set("role", claims["role"])
 			c.Set("level", claims["level"])

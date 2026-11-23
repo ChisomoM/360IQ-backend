@@ -12,8 +12,8 @@ type handler struct {
 
 var _ Handler = (*handler)(nil)
 
-func (h *handler) LoginAvecAdmin(c echo.Context) error {
-	return h.legacy.LoginAvecAdmin(c)
+func (h *handler) LoginIQ360Admin(c echo.Context) error {
+	return h.legacy.LoginIQ360Admin(c)
 }
 
 func (h *handler) RefreshToken(c echo.Context) error {

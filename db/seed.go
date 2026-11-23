@@ -6,7 +6,6 @@ import (
 
 	// "fmt"
 	"encoding/json"
-	"os"
 	"strings"
 
 	// "time"
@@ -18,16 +17,16 @@ import (
 )
 
 // Seed populates the database with initial data.
-// migrationDB must be a connection backed by dims_migration_user (BYPASSRLS) so
+// migrationDB must be a connection backed by the migration role (BYPASSRLS) so
 // that seed writes are not blocked by RLS policies that fire before they are populated.
 func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) error {
 	logger.Info("Seeding database...")
 
 	db := migrationDB
 
-	// Seed default AvecAdmin user
-	if err := seedAvecAdmin(db, logger); err != nil {
-		logger.Errorf("Failed to seed AvecAdmin: %v", err)
+	// Seed default IQ360Admin user
+	if err := seedIQ360Admin(db, cfg, logger); err != nil {
+		logger.Errorf("Failed to seed IQ360Admin: %v", err)
 		return err
 	}
 
@@ -117,39 +116,33 @@ func seedDefaultTenant(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogge
 	return nil
 }
 
-// seedAvecAdmin seeds the default AvecAdmin user in the unified database
-func seedAvecAdmin(db *gorm.DB, logger *zap.SugaredLogger) error {
+// seedIQ360Admin seeds the default IQ360Admin user in the unified database
+func seedIQ360Admin(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) error {
 	var count int64
-	db.Model(&models.AvecAdmin{}).Count(&count)
+	db.Model(&models.IQ360Admin{}).Count(&count)
 	if count > 0 {
-		logger.Info("AvecAdmin already seeded, skipping.")
+		logger.Info("IQ360Admin already seeded, skipping.")
 		return nil
 	}
 
-	// Get password from env or use default
-	password := os.Getenv("SUPER_ADMIN_PASSWORD")
-	if password == "" {
-		password = "ControlHub@123"
-	}
-
 	// Hash password
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
+	hash, err := bcrypt.GenerateFromPassword([]byte(cfg.IQ360AdminPassword), 12)
 	if err != nil {
-		logger.Errorf("Failed to hash AvecAdmin password: %v", err)
+		logger.Errorf("Failed to hash IQ360Admin password: %v", err)
 		return err
 	}
 
-	sa := models.AvecAdmin{
-		Email:        "controlhub@avec.com",
+	sa := models.IQ360Admin{
+		Email:        cfg.IQ360AdminEmail,
 		PasswordHash: string(hash),
 	}
 
 	if err := db.Create(&sa).Error; err != nil {
-		logger.Errorf("Failed to create AvecAdmin: %v", err)
+		logger.Errorf("Failed to create IQ360Admin: %v", err)
 		return err
 	}
 
-	logger.Info("Seeded default AvecAdmin")
+	logger.Info("Seeded default IQ360Admin")
 	return nil
 }
 
@@ -221,7 +214,7 @@ func SeedTenantDB(db *gorm.DB, tenantID string, cfg *config.Config, logger *zap.
 
 	// Default admin user creation is already handled by SeedRBACRedesign.
 	// Update role_slug if the user already exists from a previous partial run.
-	if err := db.Model(&models.User{}).Where("email = ? AND tenant_id = ?", "admin@unidims.com", tenantID).Updates(map[string]interface{}{
+	if err := db.Model(&models.User{}).Where("email = ? AND tenant_id = ?", cfg.SeedAdminEmail, tenantID).Updates(map[string]interface{}{
 		"role_slug": "super_admin",
 	}).Error; err != nil {
 		return err

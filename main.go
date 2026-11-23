@@ -59,13 +59,13 @@ func main() {
 		sugar.Fatalf("Configuration validation failed: %v", err)
 	}
 
-	// Initialize runtime database connection (dims_app_user — no BYPASSRLS).
+	// Initialize runtime database connection (app role — no BYPASSRLS).
 	if err := db.Initialize(cfg, sugar); err != nil {
 		sugar.Fatalf("Failed to initialize database: %v", err)
 	}
 	defer db.Close()
 
-	// Open a separate migration connection (dims_migration_user — BYPASSRLS).
+	// Open a separate migration connection (migration role — BYPASSRLS).
 	// Only used for schema migrations and seeding at startup; closed immediately after.
 	migrationDB, err := db.ConnectMigrationDB(cfg, sugar)
 	if err != nil {
@@ -130,8 +130,8 @@ func main() {
 	dashboardService := services.NewDashboardService()
 
 	tenantService := services.NewTenantService(cfg, sugar)
-	AvecAdminService := services.NewAvecAdminService(cfg, sugar)
-	tenantHandler := handlers.NewTenantHandler(tenantService, AvecAdminService, uploadService)
+	iq360AdminService := services.NewIQ360AdminService(cfg, sugar)
+	tenantHandler := handlers.NewTenantHandler(tenantService, iq360AdminService, uploadService, cfg.MinioMetaBucket)
 	// Keys are hardcoded in the client constructors for testing; env vars override them.
 	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
 	claudeModel := "claude-sonnet-4-6"
@@ -182,7 +182,7 @@ func main() {
 	chatService := services.NewChatService(documentService, aiService, extractionService, googleOAuthService, googleCalendarClient, sugar)
 
 	// Handlers for Google Calendar and Chat
-	calendarOAuthHandler := handlers.NewCalendarOAuthHandler(googleOAuthService, sugar)
+	calendarOAuthHandler := handlers.NewCalendarOAuthHandler(googleOAuthService, sugar, cfg.FrontendURL)
 	chatHandler := handlers.NewChatHandler(chatService, sugar)
 
 	// Phase 5: Remaining 10 modules (Phase 6: migrating to independent service/handler)
@@ -203,7 +203,7 @@ func main() {
 	_ = emailService
 	_ = authHandler // kept for authService dependencies; routes now use authModuleHandler
 
-	// Run migrations as dims_migration_user so RLS does not block DDL statements.
+	// Run migrations as the migration role so RLS does not block DDL statements.
 	if err := db.RunMigrations(migrationDB, sugar); err != nil {
 		sugar.Fatalf("Failed to run migrations: %v", err)
 	}

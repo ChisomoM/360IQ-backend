@@ -12,9 +12,10 @@ import (
 )
 
 type TenantHandler struct {
-	tenantService    *services.TenantService
-	AvecAdminService *services.AvecAdminService
-	uploadService    *services.UploadService
+	tenantService     *services.TenantService
+	IQ360AdminService *services.IQ360AdminService
+	uploadService     *services.UploadService
+	metaBucket        string
 }
 
 // tenantClientResponse is the API response shape for a tenant — config is parsed from JSON string.
@@ -44,11 +45,12 @@ func tenantToResponse(t *models.Tenant) tenantClientResponse {
 	}
 }
 
-func NewTenantHandler(ts *services.TenantService, sas *services.AvecAdminService, us *services.UploadService) *TenantHandler {
+func NewTenantHandler(ts *services.TenantService, sas *services.IQ360AdminService, us *services.UploadService, metaBucket string) *TenantHandler {
 	return &TenantHandler{
-		tenantService:    ts,
-		AvecAdminService: sas,
-		uploadService:    us,
+		tenantService:     ts,
+		IQ360AdminService: sas,
+		uploadService:     us,
+		metaBucket:        metaBucket,
 	}
 }
 
@@ -58,17 +60,17 @@ type OnboardResponse struct {
 	Name     string `json:"name"`
 }
 
-// LoginAvecAdmin handles ControlHub AvecAdmin login (consolidated from ControlHubAuthHandler)
+// LoginIQ360Admin handles ControlHub IQ360Admin login (consolidated from ControlHubAuthHandler)
 // POST /controlhub/auth/login
 // POST /api/v1/controlhub/auth/login
-func (h *TenantHandler) LoginAvecAdmin(c echo.Context) error {
-	var req services.AvecAdminLoginRequest
+func (h *TenantHandler) LoginIQ360Admin(c echo.Context) error {
+	var req services.IQ360AdminLoginRequest
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request"))
 	}
 
-	unifiedDB := db.GetDB() // EXEMPT: ControlHub — avec_admins is platform-scoped, not tenant-scoped
-	resp, err := h.AvecAdminService.LoginAvecAdmin(unifiedDB, req)
+	unifiedDB := db.GetDB() // EXEMPT: ControlHub — iq360_admins is platform-scoped, not tenant-scoped
+	resp, err := h.IQ360AdminService.LoginIQ360Admin(unifiedDB, req)
 	if err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Invalid credentials"))
 	}
@@ -119,7 +121,7 @@ func (h *TenantHandler) Onboard(c echo.Context) error {
 	if err == nil {
 		defer file.Close()
 		if err := h.uploadService.ValidateFile(header); err == nil {
-			logoPath, err := h.uploadService.UploadFile(file, header, "dims_meta", "logos/tenants/"+tenantID)
+			logoPath, err := h.uploadService.UploadFile(file, header, h.metaBucket, "logos/tenants/"+tenantID)
 			if err == nil {
 				logoURL = logoPath // store path, not presigned URL
 			}
@@ -155,7 +157,7 @@ func (h *TenantHandler) GetBranding(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, response.Error("Branding not found"))
 	}
 	if branding.LogoURL != "" {
-		branding.LogoURL = h.uploadService.FreshURL("dims_meta", branding.LogoURL)
+		branding.LogoURL = h.uploadService.FreshURL(h.metaBucket, branding.LogoURL)
 	}
 	return c.JSON(http.StatusOK, response.Success(branding))
 }
@@ -170,7 +172,7 @@ func (h *TenantHandler) GetConfig(c echo.Context) error {
 		return c.JSON(http.StatusNotFound, response.Error("Config not found"))
 	}
 	if config.Branding.LogoURL != "" {
-		config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", config.Branding.LogoURL)
+		config.Branding.LogoURL = h.uploadService.FreshURL(h.metaBucket, config.Branding.LogoURL)
 	}
 	return c.JSON(http.StatusOK, response.Success(config))
 }
@@ -224,7 +226,7 @@ func (h *TenantHandler) UploadLogo(c echo.Context) error {
 	}
 
 	// Upload to MinIO using tenant ID as bucket/folder
-	logoPath, err := h.uploadService.UploadFile(file, header, "dims_meta", "logos/tenants/"+id)
+	logoPath, err := h.uploadService.UploadFile(file, header, h.metaBucket, "logos/tenants/"+id)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to upload logo: "+err.Error()))
 	}
@@ -234,7 +236,7 @@ func (h *TenantHandler) UploadLogo(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update branding: "+err.Error()))
 	}
 
-	logoURL := h.uploadService.FreshURL("dims_meta", logoPath)
+	logoURL := h.uploadService.FreshURL(h.metaBucket, logoPath)
 	return c.JSON(http.StatusOK, response.Success(map[string]string{"logo_url": logoURL}))
 }
 
@@ -250,7 +252,7 @@ func (h *TenantHandler) ListClients(c echo.Context) error {
 	for i := range clients {
 		result[i] = tenantToResponse(&clients[i])
 		if result[i].Config.Branding.LogoURL != "" {
-			result[i].Config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", result[i].Config.Branding.LogoURL)
+			result[i].Config.Branding.LogoURL = h.uploadService.FreshURL(h.metaBucket, result[i].Config.Branding.LogoURL)
 		}
 	}
 	return c.JSON(http.StatusOK, response.Success(result))
@@ -267,7 +269,7 @@ func (h *TenantHandler) GetClient(c echo.Context) error {
 	}
 	resp := tenantToResponse(client)
 	if resp.Config.Branding.LogoURL != "" {
-		resp.Config.Branding.LogoURL = h.uploadService.FreshURL("dims_meta", resp.Config.Branding.LogoURL)
+		resp.Config.Branding.LogoURL = h.uploadService.FreshURL(h.metaBucket, resp.Config.Branding.LogoURL)
 	}
 	return c.JSON(http.StatusOK, response.Success(resp))
 }

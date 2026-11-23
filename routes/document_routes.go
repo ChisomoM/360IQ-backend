@@ -10,7 +10,7 @@ import (
 func (r *Router) setupDocumentRoutes(api *echo.Group, h documents.Handler) {
 	documents := api.Group("/documents")
 	{
-		// New UNIDIMS DMS Endpoints
+		// New 360IQ DMS Endpoints
 		documents.POST("", h.CreateDocument, middleware.RequirePermission("documents.create"))
 		documents.GET("", h.ListDocuments, middleware.RequirePermission("documents.read"))
 		documents.GET("/:id", h.GetDocument, middleware.RequirePermission("documents.read"))

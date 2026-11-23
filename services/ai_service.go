@@ -160,7 +160,7 @@ Document Content:
 // Chat handles conversational AI requests with optional document context.
 func (s *AIService) Chat(ctx context.Context, userMessage string, conversationHistory []map[string]string) (string, error) {
 	// Build conversation context
-	systemPrompt := `You are a helpful AI assistant for a university document management system (DIMS).
+	systemPrompt := `You are a helpful AI assistant for a university document management system (360IQ).
 You assist users with:
 - Summarizing and analyzing documents
 - Answering questions about university policies and procedures
@@ -197,7 +197,7 @@ Be concise, helpful, and professional. If you don't know something, say so hones
 // The AI can ask clarifying questions, provide insights, and engage naturally with the document.
 func (s *AIService) ChatWithDocument(ctx context.Context, userMessage string, docTitle string, docType string, docContent string, conversationHistory []map[string]string) (string, error) {
 	// Build system prompt that includes document awareness
-	systemPrompt := fmt.Sprintf(`You are a helpful document analysis assistant for a university document management system (DIMS).
+	systemPrompt := fmt.Sprintf(`You are a helpful document analysis assistant for a university document management system (360IQ).
 You are currently analyzing and discussing the following document:
 
 Document Title: %s

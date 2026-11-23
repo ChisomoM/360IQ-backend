@@ -340,7 +340,7 @@ func (s *ChatService) AddDocumentToCalendar(
 
 	// Build document summary
 	summary := fmt.Sprintf("Review - %s", doc.Title)
-	description := fmt.Sprintf("Document Review\n\nTitle: %s\nType: %s\nCategory: %s\n\nDocument summary and details available in DIMS.",
+	description := fmt.Sprintf("Document Review\n\nTitle: %s\nType: %s\nCategory: %s\n\nDocument summary and details available in 360IQ.",
 		doc.Title, doc.DocumentType, doc.Category)
 
 	// Build attendee list
@@ -356,7 +356,7 @@ func (s *ChatService) AddDocumentToCalendar(
 		StartTime:   startTime,
 		EndTime:     endTime,
 		Attendees:   attendees,
-		Location:    "DIMS",
+		Location:    "360IQ",
 	}
 
 	// Add Google Meet if requested

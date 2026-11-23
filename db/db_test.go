@@ -19,7 +19,7 @@ func baseCfg() *config.Config {
 }
 
 func TestBuildDSN_IncludesStatementTimeout(t *testing.T) {
-	dsn := buildDSN(baseCfg(), "dims_main", "u", "p")
+	dsn := buildDSN(baseCfg(), "360iq", "u", "p")
 	if !strings.Contains(dsn, "statement_timeout=30000") {
 		t.Fatalf("DSN missing statement_timeout: %s", dsn)
 	}
@@ -28,7 +28,7 @@ func TestBuildDSN_IncludesStatementTimeout(t *testing.T) {
 func TestBuildDSN_HonoursCustomTimeout(t *testing.T) {
 	cfg := baseCfg()
 	cfg.DBStatementTimeoutMs = 5000
-	dsn := buildDSN(cfg, "dims_main", "u", "p")
+	dsn := buildDSN(cfg, "360iq", "u", "p")
 	if !strings.Contains(dsn, "statement_timeout=5000") {
 		t.Fatalf("custom timeout not in DSN: %s", dsn)
 	}
@@ -39,21 +39,21 @@ func TestBuildDSN_FallsBackToDefaultTimeout(t *testing.T) {
 	// "statement_timeout=0" — that would disable the timeout entirely.
 	cfg := baseCfg()
 	cfg.DBStatementTimeoutMs = 0
-	dsn := buildDSN(cfg, "dims_main", "u", "p")
+	dsn := buildDSN(cfg, "360iq", "u", "p")
 	if !strings.Contains(dsn, "statement_timeout=30000") {
 		t.Fatalf("zero timeout should fall back to 30000: %s", dsn)
 	}
 }
 
 func TestBuildDSN_SSLModeFollowsEnv(t *testing.T) {
-	devDSN := buildDSN(baseCfg(), "dims_main", "u", "p")
+	devDSN := buildDSN(baseCfg(), "360iq", "u", "p")
 	if !strings.Contains(devDSN, "sslmode=disable") {
 		t.Fatalf("dev env should use sslmode=disable: %s", devDSN)
 	}
 
 	prodCfg := baseCfg()
 	prodCfg.Env = "production"
-	prodDSN := buildDSN(prodCfg, "dims_main", "u", "p")
+	prodDSN := buildDSN(prodCfg, "360iq", "u", "p")
 	if !strings.Contains(prodDSN, "sslmode=require") {
 		t.Fatalf("prod env should use sslmode=require: %s", prodDSN)
 	}
@@ -70,11 +70,11 @@ func TestBuildDSN_EmbedsCredentialsAndDB(t *testing.T) {
 
 func TestBuildDSN_AppUserCredentials(t *testing.T) {
 	cfg := baseCfg()
-	cfg.DBAppUsername = "dims_app_user"
+	cfg.DBAppUsername = "360iq_app_user"
 	cfg.DBAppPassword = "app_secret"
 	u, pw := resolveAppCreds(cfg)
-	dsn := buildDSN(cfg, "dims_main", u, pw)
-	if !strings.Contains(dsn, "dims_app_user:app_secret") {
+	dsn := buildDSN(cfg, "360iq", u, pw)
+	if !strings.Contains(dsn, "360iq_app_user:app_secret") {
 		t.Fatalf("app user creds not in DSN: %s", dsn)
 	}
 }
@@ -90,10 +90,10 @@ func TestBuildDSN_AppUserFallsBackToLegacy(t *testing.T) {
 
 func TestBuildDSN_MigrationUserCredentials(t *testing.T) {
 	cfg := baseCfg()
-	cfg.DBMigrationUsername = "dims_migration_user"
+	cfg.DBMigrationUsername = "360iq_migration_user"
 	cfg.DBMigrationPassword = "migration_secret"
 	u, pw := resolveMigrationCreds(cfg)
-	if u != "dims_migration_user" || pw != "migration_secret" {
+	if u != "360iq_migration_user" || pw != "migration_secret" {
 		t.Fatalf("migration creds not resolved correctly: %s/%s", u, pw)
 	}
 }

@@ -1,12 +1,12 @@
 #!/usr/bin/env pwsh
 
-# DIMS Alternative Development Environment Startup Script
+# 360IQ Alternative Development Environment Startup Script
 # This script starts all alternative development services on different ports
 # Useful for running multiple dev environments simultaneously
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "🔄 Starting DIMS Alternative Development Environment..." -ForegroundColor Green
+Write-Host "🔄 Starting 360IQ Alternative Development Environment..." -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Cyan
 
 # Check if docker is installed
@@ -28,7 +28,7 @@ if (-not (Test-Path ".env.alt-dev")) {
     Write-Host "⚠️  Creating .env.alt-dev file..." -ForegroundColor Yellow
 
 $envContent = @"
-DB_PASSWORD=alt_dims_dev_pass_67890
+DB_PASSWORD=alt_360iq_dev_pass_67890
 MINIO_ACCESS_KEY=altadmin
 MINIO_SECRET_KEY=altadmin123
 JWT_SECRET=alt_dev_jwt_secret_67890_change_me_to_random_string
@@ -36,7 +36,7 @@ SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USERNAME=your_email@gmail.com
 SMTP_PASSWORD=your_app_password
-SMTP_FROM_EMAIL=noreply@alt.dims.dev
+SMTP_FROM_EMAIL=noreply@alt.360iq.dev
 "@
 
     Set-Content -Path ".env.alt-dev" -Value $envContent
@@ -48,19 +48,19 @@ if (-not (Test-Path "docker/init-meta.sql")) {
     Write-Host "📝 Creating database initialization script..." -ForegroundColor Yellow
 
 $sqlContent = @"
--- Initialize DIMS Meta Database Only
-CREATE DATABASE dims_meta
+-- Initialize 360IQ Meta Database Only
+CREATE DATABASE "360iq_meta"
   ENCODING 'UTF8'
   LC_COLLATE 'en_US.UTF-8'
   LC_CTYPE 'en_US.UTF-8';
 
-\c dims_meta
+\c "360iq_meta"
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
-GRANT ALL PRIVILEGES ON DATABASE dims_meta TO dims_user;
-GRANT ALL PRIVILEGES ON SCHEMA public TO dims_user;
+GRANT ALL PRIVILEGES ON DATABASE "360iq_meta" TO "360iq_user";
+GRANT ALL PRIVILEGES ON SCHEMA public TO "360iq_user";
 "@
 
     Set-Content -Path "docker/init-meta.sql" -Value $sqlContent
@@ -81,7 +81,7 @@ docker-compose -f docker-compose.alt-dev.yml --env-file .env.alt-dev up -d
 
 Write-Host ""
 Write-Host "============================================================" -ForegroundColor Cyan
-Write-Host "🎯 DIMS Alternative Development Environment Started!" -ForegroundColor Green
+Write-Host "🎯 360IQ Alternative Development Environment Started!" -ForegroundColor Green
 Write-Host "============================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -90,7 +90,7 @@ Write-Host "   Frontend:      http://localhost:3173" -ForegroundColor White
 Write-Host "   Backend:       http://localhost:8191/api/v1" -ForegroundColor White
 Write-Host "   MinIO (API):   http://localhost:9171" -ForegroundColor White
 Write-Host "   MinIO (Web):   http://localhost:9261 (altadmin / altadmin123)" -ForegroundColor White
-Write-Host "   PostgreSQL:    localhost:5573 (dims_user / alt_dims_dev_pass_67890)" -ForegroundColor White
+Write-Host "   PostgreSQL:    localhost:5573 (360iq_user / alt_360iq_dev_pass_67890)" -ForegroundColor White
 Write-Host ""
 
 Write-Host "📋 USEFUL COMMANDS:" -ForegroundColor Yellow

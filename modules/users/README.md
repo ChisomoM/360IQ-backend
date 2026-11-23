@@ -1,6 +1,6 @@
 # Users Module
 
-The Users module manages user accounts, profiles, and basic user operations within UNIDIMS.
+The Users module manages user accounts, profiles, and basic user operations within 360IQ.
 
 ## Module Structure
 

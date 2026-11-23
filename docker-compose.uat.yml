@@ -2,11 +2,11 @@ services:
   # PostgreSQL Database
   postgres-uat:
     image: postgres:15-alpine
-    container_name: dims-postgres-uat
+    container_name: 360iq-postgres-uat
     environment:
-      POSTGRES_USER: dims_user
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-Avec@dimsuatdbpassword@01}
-      POSTGRES_DB: dims_main
+      POSTGRES_USER: 360iq_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-360iq@uatdbpassword@01}
+      POSTGRES_DB: 360iq
       POSTGRES_MAX_CONNECTIONS: 150
       POSTGRES_SHARED_BUFFERS: 256MB
     ports:
@@ -14,12 +14,12 @@ services:
     volumes:
       - postgres_data_uat:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dims_user -d dims_main"]
+      test: ["CMD-SHELL", "pg_isready -U 360iq_user -d 360iq"]
       interval: 10s
       timeout: 5s
       retries: 5
     networks:
-      - dims-uat-network
+      - 360iq-uat-network
     restart: unless-stopped
 
   # Backend API
@@ -27,47 +27,80 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: dims-backend-uat
+    container_name: 360iq-backend-uat
     ports:
       - "8093:8032"  # Cryptic port
     environment:
-      DB_HOST: postgres-uat
-      DB_PORT: 5432
-      DB_USERNAME: dims_user
-      DB_PASSWORD: ${DB_PASSWORD:-Avec@dimsuatdbpassword@01}
-      APP_PORT: 8032
-      ENV: staging
-      
-      # ControlHub SuperAdmin (optional)
+      DB_HOST: ${DB_HOST:-postgres-uat}
+      DB_PORT: ${DB_PORT:-5432}
+      DB_NAME: ${DB_NAME:-360iq}
+      DB_USERNAME: ${DB_USERNAME:-360iq_user}
+      DB_PASSWORD: ${DB_PASSWORD:-360iq@uatdbpassword@01}
+      APP_PORT: ${APP_PORT:-8032}
+      ENV: ${ENV:-staging}
+      DEFAULT_TENANT_ID: ${DEFAULT_TENANT_ID:-360iq}
+
+      # Database roles and pool tuning
+      DB_APP_USERNAME: ${DB_APP_USERNAME:-360iq_app_user}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD:-}
+      DB_MIGRATION_USERNAME: ${DB_MIGRATION_USERNAME:-360iq_migration_user}
+      DB_MIGRATION_PASSWORD: ${DB_MIGRATION_PASSWORD:-}
+      DB_POOL_MAX_OPEN: ${DB_POOL_MAX_OPEN:-25}
+      DB_POOL_MAX_IDLE: ${DB_POOL_MAX_IDLE:-5}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-30000}
+
+      # ControlHub SuperAdmin
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL}
       SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-ControlHub@123Secure}
-      
+
+      # Default tenant super admin
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+
+      # Frontend / CORS
+      FRONTEND_URL: ${FRONTEND_URL}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+
       # MinIO
-      MINIO_URL: http://minio-uat:9000
-      MINIO_BUCKET: dims-documents-uat
+      MINIO_URL: ${MINIO_URL:-http://minio-uat:9000}
+      MINIO_BUCKET: ${MINIO_BUCKET:-360iq-documents-uat}
+      MINIO_META_BUCKET: ${MINIO_META_BUCKET:-360iq-meta}
       MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-uatadmin}
       MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-uatadmin123}
-      MINIO_SERVER_URL: http://35.197.235.41:9081
-      
+      MINIO_SERVER_URL: ${MINIO_SERVER_URL:-http://35.197.235.41:9081}
+
       # JWT Secret
       JWT_SECRET: ${JWT_SECRET:-smFygKP9mVFeBgODcweplNeh70shc0JvmfUPezKsdSj}
-      
+
       # SMTP
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USERNAME: ${SMTP_USERNAME:-info@avectechnologies.com}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-qqak xbxq rnug omlg}
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@avectechnologies.com}
+
+      # AI integrations
+      AI_PROVIDER: ${AI_PROVIDER:-gemini}
+      AI_MODEL: ${AI_MODEL:-gemini-2.5-flash}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      CLAUDE_API_KEY: ${CLAUDE_API_KEY:-}
+
+      # Google Calendar OAuth
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_OAUTH_CALLBACK_URL: ${GOOGLE_OAUTH_CALLBACK_URL:-}
     depends_on:
       postgres-uat:
         condition: service_healthy
     networks:
-      - dims-uat-network
+      - 360iq-uat-network
     restart: unless-stopped
 
   # MinIO S3-compatible storage
   minio-uat:
     image: minio/minio:latest
-    container_name: dims-minio-uat
+    container_name: 360iq-minio-uat
     ports:
       - "9081:9000"   # API port (cryptic)
       - "9171:9001"   # Console port (cryptic)
@@ -79,7 +112,7 @@ services:
     volumes:
       - minio_data_uat:/data
     networks:
-      - dims-uat-network
+      - 360iq-uat-network
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
@@ -90,7 +123,7 @@ services:
   # Frontend React App
   frontend-uat:
     image: nginx:alpine
-    container_name: dims-frontend-uat
+    container_name: 360iq-frontend-uat
     ports:
       - "3081:80"
     volumes:
@@ -99,7 +132,7 @@ services:
     depends_on:
       - backend-uat
     networks:
-      - dims-uat-network
+      - 360iq-uat-network
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:80/"]
@@ -114,5 +147,5 @@ volumes:
     driver: local
 
 networks:
-  dims-uat-network:
+  360iq-uat-network:
     driver: bridge

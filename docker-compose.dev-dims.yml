@@ -1,51 +1,53 @@
 services:
-  # PostgreSQL Database - Dev-DIMS
-  postgres-dev-dims:
+  # PostgreSQL Database - Dev-360IQ
+  postgres-dev-360iq:
     image: postgres:15-alpine
-    container_name: dims-postgres-dev-dims
+    container_name: 360iq-postgres-dev-360iq
     environment:
-      POSTGRES_USER: dims_user
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-Avec@devdimsdbpassword@01}
-      POSTGRES_DB: dims_main
+      POSTGRES_USER: 360iq_user
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-360iq@devdbpassword@01}
+      POSTGRES_DB: 360iq
     command: postgres -c max_connections=100
     ports:
       - "5474:5432"
     volumes:
-      - postgres_data_dev_dims:/var/lib/postgresql/data
+      - postgres_data_dev_360iq:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dims_user -d dims_main"]
+      test: ["CMD-SHELL", "pg_isready -U 360iq_user -d 360iq"]
       interval: 10s
       timeout: 5s
       retries: 5
     networks:
-      - dims-dev-dims-network
+      - 360iq-dev-360iq-network
     restart: unless-stopped
 
-  # Backend API - Dev-DIMS
-  backend-dev-dims:
+  # Backend API - Dev-360IQ
+  backend-dev-360iq:
     build:
       context: .
       dockerfile: Dockerfile.dev-dims
-    container_name: dims-backend-dev-dims
+    container_name: 360iq-backend-dev-360iq
     ports:
       - "8094:8032"
     environment:
-      DB_HOST: postgres-dev-dims
+      DB_HOST: postgres-dev-360iq
       DB_PORT: 5432
-      DB_USERNAME: dims_user
-      DB_PASSWORD: ${DB_PASSWORD:-Avec@devdimsdbpassword@01}
+      DB_NAME: 360iq
+      DB_USERNAME: 360iq_user
+      DB_PASSWORD: ${DB_PASSWORD:-360iq@devdbpassword@01}
       APP_PORT: 8032
       ENV: development
 
       # MinIO
-      MINIO_URL: http://minio-dev-dims:9000
-      MINIO_BUCKET: dims-documents-dev-dims
-      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-devdimsadmin}
-      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-devdims123}
+      MINIO_URL: http://minio-dev-360iq:9000
+      MINIO_BUCKET: 360iq-documents-dev-360iq
+      MINIO_META_BUCKET: ${MINIO_META_BUCKET:-360iq-meta}
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-dev360iqadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-dev360iq123}
       MINIO_SERVER_URL: http://35.197.235.41:9073
 
       # JWT Secret
-      JWT_SECRET: ${JWT_SECRET:-devDimsKP9mVFeBgODcweplNeh70shc0JvmfUPezKsdSj}
+      JWT_SECRET: ${JWT_SECRET:-dev360iqKP9mVFeBgODcweplNeh70shc0JvmfUPezKsdSj}
 
       # SMTP
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
@@ -55,57 +57,66 @@ services:
       SMTP_FROM_EMAIL: ${SMTP_FROM_EMAIL:-noreply@avectechnologies.com}
 
       # SuperAdmin
-      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-DevDims@123}
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-Dev360iq@123}
+
+      # Default tenant super admin
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+
+      # Frontend / CORS
+      FRONTEND_URL: ${FRONTEND_URL}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
 
     depends_on:
-      postgres-dev-dims:
+      postgres-dev-360iq:
         condition: service_healthy
     networks:
-      - dims-dev-dims-network
+      - 360iq-dev-360iq-network
     restart: unless-stopped
 
-  # MinIO S3-compatible storage - Dev-DIMS
-  minio-dev-dims:
+  # MinIO S3-compatible storage - Dev-360IQ
+  minio-dev-360iq:
     image: minio/minio:latest
-    container_name: dims-minio-dev-dims
+    container_name: 360iq-minio-dev-360iq
     ports:
       - "9073:9000"
       - "9173:9001"
     environment:
-      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-devdimsadmin}
-      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-devdims123}
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-dev360iqadmin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-dev360iq123}
       MINIO_SERVER_URL: ${MINIO_SERVER_URL:-http://35.197.235.41:9073}
     command: server /data --console-address ":9001"
     volumes:
-      - minio_data_dev_dims:/data
+      - minio_data_dev_360iq:/data
     networks:
-      - dims-dev-dims-network
+      - 360iq-dev-360iq-network
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
       interval: 30s
       timeout: 20s
       retries: 3
-  # Frontend React App - Dev-DIMS (pre-built static files)
-  frontend-dev-dims:
+  # Frontend React App - Dev-360IQ (pre-built static files)
+  frontend-dev-360iq:
     image: nginx:alpine
-    container_name: dims-frontend-dev-dims
+    container_name: 360iq-frontend-dev-360iq
     ports:
       - "3074:80"
     volumes:
       - ./frontend:/usr/share/nginx/html:ro
       - ./docker/nginx.conf:/etc/nginx/nginx.conf:ro
     depends_on:
-      - backend-dev-dims
+      - backend-dev-360iq
     networks:
-      - dims-dev-dims-network
+      - 360iq-dev-360iq-network
     restart: unless-stopped
 
 volumes:
-  postgres_data_dev_dims:
+  postgres_data_dev_360iq:
     driver: local
-  minio_data_dev_dims:
+  minio_data_dev_360iq:
     driver: local
 
 networks:
-  dims-dev-dims-network:
+  360iq-dev-360iq-network:

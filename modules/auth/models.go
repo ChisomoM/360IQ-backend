@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"backend/models"
 	"time"
 
 	"github.com/google/uuid"
@@ -21,8 +22,10 @@ type claims struct {
 
 // LoginRequest is the request DTO for user login.
 type LoginRequest struct {
-	Email    string `json:"email" validate:"required,email"`
-	Password string `json:"password" validate:"required"`
+	Email string `json:"email"`
+	// Identifier is accepted as an alias for Email (the frontend sends it).
+	Identifier string `json:"identifier"`
+	Password   string `json:"password" validate:"required"`
 }
 
 // LoginResponse contains JWT token and user info.
@@ -33,6 +36,9 @@ type LoginResponse struct {
 	FullName  string    `json:"full_name"`
 	RoleSlug  string    `json:"role_slug"`
 	ExpiresAt time.Time `json:"expires_at"`
+
+	// User is the full user record (with role and permissions) that the frontend reads.
+	User *models.User `json:"user"`
 }
 
 // RegisterRequest is the request DTO for user registration.

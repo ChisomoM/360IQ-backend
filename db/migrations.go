@@ -159,7 +159,7 @@ func min(a, b int) int {
 }
 
 // RunMigrations runs all schema migrations using the provided DB connection.
-// In production pass a *gorm.DB backed by dims_migration_user (BYPASSRLS) so that
+// In production pass a *gorm.DB backed by the migration role (BYPASSRLS) so that
 // migration statements are not filtered by RLS policies.
 func RunMigrations(migrationDB *gorm.DB, logger *zap.SugaredLogger) error {
 	logger.Info("Running migrations...")
@@ -211,10 +211,10 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		logger.Info("Created or verified pgcrypto extension")
 	}
 
-	// Create global/platform tables (Tenant and AvecAdmin are stored in same unified DB)
+	// Create global/platform tables (Tenant and IQ360Admin are stored in same unified DB)
 	if err := db.AutoMigrate(
 		&models.Tenant{},
-		&models.AvecAdmin{},
+		&models.IQ360Admin{},
 	); err != nil {
 		return fmt.Errorf("failed to create global tables: %w", err)
 	}

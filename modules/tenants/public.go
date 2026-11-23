@@ -8,7 +8,7 @@ import (
 
 // Handler defines the tenants module interface
 type Handler interface {
-	LoginAvecAdmin(c echo.Context) error
+	LoginIQ360Admin(c echo.Context) error
 	RefreshToken(c echo.Context) error
 	Logout(c echo.Context) error
 	Onboard(c echo.Context) error

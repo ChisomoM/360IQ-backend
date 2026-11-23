@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/joho/godotenv"
 )
@@ -18,12 +19,13 @@ type Config struct {
 	// Database Connection Details (for creating new tenants)
 	DBHost     string
 	DBPort     string
+	DBName     string
 	DBUsername string // legacy single-role; used as fallback when per-role creds are absent
 	DBPassword string
 
 	// Two-role DB credentials (Task 2.3 — Phase 2 prerequisite).
-	// DBAppUsername connects as dims_app_user (no BYPASSRLS) for all runtime queries.
-	// DBMigrationUsername connects as dims_migration_user (BYPASSRLS) for migrations and seeds.
+	// DBAppUsername connects as the app role (no BYPASSRLS) for all runtime queries.
+	// DBMigrationUsername connects as the migration role (BYPASSRLS) for migrations and seeds.
 	// Both fall back to DBUsername/DBPassword when unset so existing dev envs work unchanged.
 	DBAppUsername       string
 	DBAppPassword       string
@@ -44,6 +46,7 @@ type Config struct {
 	// MinIO Configuration
 	MinioURL       string
 	MinioBucket    string
+	MinioMetaBucket string // bucket for tenant-level assets such as logos
 	MinioAccessKey string
 	MinioSecretKey string
 	MinioPublicURL string // public-facing URL for presigned URL rewriting (MINIO_SERVER_URL)
@@ -70,8 +73,19 @@ type Config struct {
 	GoogleClientSecret     string
 	GoogleOAuthCallbackURL string
 
-	// AvecAdmin Configuration
-	AvecAdminPassword string // Optional: override default AvecAdmin password
+	// IQ360Admin (ControlHub) Configuration
+	IQ360AdminEmail    string
+	IQ360AdminPassword string
+
+	// Default tenant super admin created by the RBAC seed
+	SeedAdminEmail    string
+	SeedAdminPassword string
+
+	// FrontendURL is the base URL of the web app (used for post-OAuth redirects).
+	FrontendURL string
+
+	// CORSAllowedOrigins is the list of origins allowed to call the API.
+	CORSAllowedOrigins []string
 }
 
 // Load reads configuration from environment variables
@@ -93,6 +107,10 @@ func Load() (*Config, error) {
 	if username == "" {
 		return nil, fmt.Errorf("DB_USERNAME is required")
 	}
+	dbName := getEnv("DB_NAME")
+	if dbName == "" {
+		return nil, fmt.Errorf("DB_NAME is required")
+	}
 	password := getEnv("DB_PASSWORD") // Allow empty for local dev
 
 	appPort := getEnv("APP_PORT")
@@ -105,10 +123,36 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("ENV is required")
 	}
 
-	// Default Tenant for Seeding (e.g., "dims" or tenant ID)
+	// Default Tenant for Seeding. Optional: when empty, tenant seeding is skipped
+	// and tenants are created via the ControlHub dashboard.
 	defaultTenantID := getEnv("DEFAULT_TENANT_ID")
-	if defaultTenantID == "" {
-		defaultTenantID = "dims" // Default to "dims" tenant
+
+	metaBucket := getEnv("MINIO_META_BUCKET")
+	if metaBucket == "" {
+		return nil, fmt.Errorf("MINIO_META_BUCKET is required")
+	}
+
+	superAdminEmail := getEnv("SUPER_ADMIN_EMAIL")
+	superAdminPassword := getEnv("SUPER_ADMIN_PASSWORD")
+	if superAdminEmail == "" || superAdminPassword == "" {
+		return nil, fmt.Errorf("SUPER_ADMIN_EMAIL and SUPER_ADMIN_PASSWORD are required")
+	}
+
+	seedAdminEmail := getEnv("SEED_ADMIN_EMAIL")
+	seedAdminPassword := getEnv("SEED_ADMIN_PASSWORD")
+	if seedAdminEmail == "" || seedAdminPassword == "" {
+		return nil, fmt.Errorf("SEED_ADMIN_EMAIL and SEED_ADMIN_PASSWORD are required")
+	}
+
+	frontendURL := strings.TrimRight(getEnv("FRONTEND_URL"), "/")
+	if frontendURL == "" {
+		return nil, fmt.Errorf("FRONTEND_URL is required")
+	}
+
+	// CORS origins: comma-separated; defaults to just the frontend URL.
+	corsOrigins := splitCSV(getEnv("CORS_ALLOWED_ORIGINS"))
+	if len(corsOrigins) == 0 {
+		corsOrigins = []string{frontendURL}
 	}
 
 	config := &Config{
@@ -119,6 +163,7 @@ func Load() (*Config, error) {
 		// Database Details
 		DBHost:     host,
 		DBPort:     port,
+		DBName:     dbName,
 		DBUsername: username,
 		DBPassword: password,
 
@@ -135,6 +180,7 @@ func Load() (*Config, error) {
 		// MinIO
 		MinioURL:       getEnv("MINIO_URL"),
 		MinioBucket:    getEnv("MINIO_BUCKET"),
+		MinioMetaBucket: metaBucket,
 		MinioAccessKey: getEnv("MINIO_ACCESS_KEY"), // or key
 		MinioSecretKey: getEnv("MINIO_SECRET_KEY"), // or secret
 		MinioPublicURL: getEnv("MINIO_SERVER_URL"),  // public URL for presigned URL rewriting
@@ -161,7 +207,14 @@ func Load() (*Config, error) {
 		GoogleClientSecret:     getEnv("GOOGLE_CLIENT_SECRET"),
 		GoogleOAuthCallbackURL: getEnv("GOOGLE_OAUTH_CALLBACK_URL"),
 
-		AvecAdminPassword: getEnv("SUPER_ADMIN_PASSWORD"),
+		IQ360AdminEmail:    superAdminEmail,
+		IQ360AdminPassword: superAdminPassword,
+
+		SeedAdminEmail:    seedAdminEmail,
+		SeedAdminPassword: seedAdminPassword,
+
+		FrontendURL:        frontendURL,
+		CORSAllowedOrigins: corsOrigins,
 	}
 
 	return config, nil
@@ -180,6 +233,17 @@ func (c *Config) Validate() error {
 // getEnv gets an environment variable
 func getEnv(key string) string {
 	return os.Getenv(key)
+}
+
+// splitCSV splits a comma-separated string, trimming spaces and dropping empty items.
+func splitCSV(raw string) []string {
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // getEnvInt reads an integer env var, falling back to the default if the

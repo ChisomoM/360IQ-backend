@@ -16,10 +16,10 @@ func ControlHubOnly() echo.MiddlewareFunc {
 				return c.JSON(http.StatusForbidden, response.Error("ControlHub access required"))
 			}
 
-			// Verify level is avec_admin
+			// Verify level is 360iq_admin
 			level, ok := c.Get("level").(string)
-			if !ok || level != "avec_admin" {
-				return c.JSON(http.StatusForbidden, response.Error("AvecAdmin access required"))
+			if !ok || level != "360iq_admin" {
+				return c.JSON(http.StatusForbidden, response.Error("360IQ admin access required"))
 			}
 
 			return next(c)

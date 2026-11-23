@@ -161,7 +161,7 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 
 		// GORM v2: must fetch the record first so Model() has a real primary key.
 		var adminUser models.User
-		if err := seedTx.Where("tenant_id = ? AND email = ?", tenantID, "admin@unidims.com").First(&adminUser).Error; err != nil {
+		if err := seedTx.Where("tenant_id = ? AND email = ?", tenantID, s.cfg.SeedAdminEmail).First(&adminUser).Error; err != nil {
 			s.logger.Errorf("[OnboardTenant] Could not find seeded admin user for %s: %v", tenantID, err)
 			return fmt.Errorf("failed to find seeded admin user: %w", err)
 		}

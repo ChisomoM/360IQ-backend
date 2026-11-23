@@ -1,6 +1,6 @@
 # Analytics Module
 
-The Analytics module provides comprehensive document and workflow analytics for UNIDIMS, including dashboard statistics, trend analysis, and export capabilities.
+The Analytics module provides comprehensive document and workflow analytics for 360IQ, including dashboard statistics, trend analysis, and export capabilities.
 
 ## Module Structure
 

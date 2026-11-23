@@ -2,30 +2,38 @@ services:
   postgres:
     image: postgres:15-alpine
     environment:
-      POSTGRES_USER: dims_user
+      POSTGRES_USER: 360iq_user
       POSTGRES_PASSWORD: Password@06
-      POSTGRES_DB: dims_main
+      POSTGRES_DB: 360iq
     ports:
       - "5443:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U dims_user -d dims_main"]
+      test: ["CMD-SHELL", "pg_isready -U 360iq_user -d 360iq"]
       interval: 10s
       timeout: 5s
       retries: 5
 
-  dims-backend:
+  360iq-backend:
     build: .
     ports:
       - "8033:8033"
     environment:
       DB_HOST: postgres
       DB_PORT: 5443
-      DB_USERNAME: dims_user
+      DB_NAME: 360iq
+      DB_USERNAME: 360iq_user
       DB_PASSWORD: Password@06
       APP_PORT: 8033
       ENV: development
+      MINIO_META_BUCKET: ${MINIO_META_BUCKET:-360iq-meta}
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL}
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD}
+      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
+      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
+      FRONTEND_URL: ${FRONTEND_URL}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
     depends_on:
       postgres:
         condition: service_healthy

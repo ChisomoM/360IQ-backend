@@ -97,7 +97,7 @@ func (h *handler) ExportAnalyticsPDF(c echo.Context) error {
 
 	// ── Header ───────────────────────────────────────────────────────────────
 	pdf.SetFont("Arial", "B", 18)
-	pdf.CellFormat(190, 12, "UNIDIMS Document Analytics Report", "", 1, "C", false, 0, "")
+	pdf.CellFormat(190, 12, "360IQ Document Analytics Report", "", 1, "C", false, 0, "")
 	pdf.SetFont("Arial", "", 10)
 	pdf.CellFormat(190, 7, "University of Lusaka — Document Intelligence Management System", "", 1, "C", false, 0, "")
 	pdf.SetFont("Arial", "I", 9)

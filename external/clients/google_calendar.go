@@ -156,5 +156,5 @@ func (c *GoogleCalendarClient) CreateEventWithToken(ctx context.Context, token *
 
 // generateRequestID creates a unique request ID for conference creation
 func generateRequestID() string {
-	return fmt.Sprintf("dims-event-%d", time.Now().UnixNano())
+	return fmt.Sprintf("360iq-event-%d", time.Now().UnixNano())
 }

@@ -23,9 +23,15 @@ var _ Service = (*service)(nil)
 
 // Login authenticates a user and returns JWT token.
 func (s *service) Login(db *gorm.DB, req *LoginRequest) (*LoginResponse, error) {
+	email := req.Email
+	if email == "" {
+		email = req.Identifier
+	}
+
 	var user models.User
 	if err := db.Model(&models.User{}).
-		Where("email = ?", req.Email).
+		Preload("Role.Permissions").
+		Where("email = ?", email).
 		First(&user).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, errors.New("invalid email or password")
@@ -45,6 +51,7 @@ func (s *service) Login(db *gorm.DB, req *LoginRequest) (*LoginResponse, error) 
 	// Generate JWT token
 	expiresAt := time.Now().Add(24 * time.Hour)
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub":       user.ID.String(),
 		"user_id":   user.ID.String(),
 		"email":     user.Email,
 		"role_slug": user.RoleSlug,
@@ -67,6 +74,7 @@ func (s *service) Login(db *gorm.DB, req *LoginRequest) (*LoginResponse, error) 
 		FullName:  user.FirstName + " " + user.LastName,
 		RoleSlug:  user.RoleSlug,
 		ExpiresAt: expiresAt,
+		User:      &user,
 	}, nil
 }
 
@@ -145,6 +153,7 @@ func (s *service) RefreshToken(db *gorm.DB, oldToken string) (*LoginResponse, er
 
 	expiresAt := time.Now().Add(24 * time.Hour)
 	token := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{
+		"sub":       user.ID.String(),
 		"user_id":   user.ID.String(),
 		"email":     user.Email,
 		"role_slug": user.RoleSlug,

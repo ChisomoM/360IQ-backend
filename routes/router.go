@@ -77,36 +77,8 @@ func (r *Router) Setup(
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
 
-	allowedOrigins := []string{
-		"http://localhost:5173",      // Local dev (Vite)
-		"http://localhost:5174",      // Local dev (Vite)
-		"http://localhost:5175",      // Local dev (Vite)
-		"http://localhost:3082",      // Local dev on port 3082
-		"http://localhost:3073",      // Alt local dev
-		"http://102.211.186.58:3081", // Dev server on 80 (if nginx proxies from root)
-		"http://102.211.186.58:3082", // Dev server frontend
-		"http://102.211.186.58",      // Dev server on 80 (if nginx proxies from root)
-		"http://35.197.235.41",
-		"http://35.197.235.41:8080",
-	}
-	if r.Config.Env == "production" {
-		// In production, add your actual domain
-		allowedOrigins = []string{
-			"http://102.211.186.58",
-			"http://102.211.186.58:3082",
-			"http://35.197.235.41",
-			"http://35.197.235.41:8080",
-			"http://localhost:5173",
-			"http://localhost:5174",
-			"http://localhost:5175",
-			"http://localhost:5176",
-			"http://localhost:5177",
-			"http://localhost:5178",
-		}
-	}
-
 	r.Echo.Use(middleware.CORSWithConfig(middleware.CORSConfig{
-		AllowOrigins:     allowedOrigins,
+		AllowOrigins:     r.Config.CORSAllowedOrigins,
 		AllowMethods:     []string{echo.GET, echo.POST, echo.PUT, echo.DELETE, echo.OPTIONS, echo.PATCH},
 		AllowHeaders:     []string{echo.HeaderOrigin, echo.HeaderContentType, echo.HeaderAccept, echo.HeaderAuthorization},
 		AllowCredentials: true,
@@ -116,7 +88,7 @@ func (r *Router) Setup(
 	r.Echo.GET("/api/v1/health", func(c echo.Context) error {
 		return c.JSON(200, map[string]interface{}{
 			"status":  "ok",
-			"service": "DIMS Backend",
+			"service": "360IQ Backend",
 		})
 	})
 
@@ -128,7 +100,7 @@ func (r *Router) Setup(
 		}
 		return c.JSON(200, map[string]interface{}{
 			"status":      "ok",
-			"service":     "DIMS Backend",
+			"service":     "360IQ Backend",
 			"tenant":      tenantID,
 			"timestamp":   time.Now().UTC(),
 			"started_at":  startupTime.UTC(),

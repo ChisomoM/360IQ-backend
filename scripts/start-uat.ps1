@@ -1,11 +1,11 @@
 #!/usr/bin/env pwsh
 
-# DIMS UAT Environment Startup Script
+# 360IQ UAT Environment Startup Script
 # This script starts all UAT services (Backend, Frontend, PostgreSQL, MinIO)
 
 $ErrorActionPreference = "Stop"
 
-Write-Host "🚀 Starting DIMS UAT Environment..." -ForegroundColor Green
+Write-Host "🚀 Starting 360IQ UAT Environment..." -ForegroundColor Green
 Write-Host "================================================" -ForegroundColor Cyan
 
 # Check if docker is installed
@@ -34,7 +34,7 @@ SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USERNAME=your_email@gmail.com
 SMTP_PASSWORD=your_app_password
-SMTP_FROM_EMAIL=noreply@uat.dims.local
+SMTP_FROM_EMAIL=noreply@uat.360iq.local
 "@
     Set-Content -Path ".env.uat" -Value $envContent
 }
@@ -43,19 +43,19 @@ SMTP_FROM_EMAIL=noreply@uat.dims.local
 if (-not (Test-Path "docker/init-meta.sql")) {
     Write-Host "📝 Creating database initialization script..." -ForegroundColor Yellow
     $sqlContent = @"
--- Initialize DIMS Meta Database Only
-CREATE DATABASE dims_meta 
+-- Initialize 360IQ Meta Database Only
+CREATE DATABASE "360iq_meta"
   ENCODING 'UTF8' 
   LC_COLLATE 'en_US.UTF-8' 
   LC_CTYPE 'en_US.UTF-8';
 
-\c dims_meta
+\c "360iq_meta"
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
-GRANT ALL PRIVILEGES ON DATABASE dims_meta TO dims_user;
-GRANT ALL PRIVILEGES ON SCHEMA public TO dims_user;
+GRANT ALL PRIVILEGES ON DATABASE "360iq_meta" TO "360iq_user";
+GRANT ALL PRIVILEGES ON SCHEMA public TO "360iq_user";
 "@
     Set-Content -Path "docker/init-meta.sql" -Value $sqlContent
 }
@@ -74,7 +74,7 @@ docker-compose -f docker-compose.uat.yml --env-file .env.uat up -d
 
 Write-Host ""
 Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "✨ DIMS UAT Environment Started!" -ForegroundColor Green
+Write-Host "✨ 360IQ UAT Environment Started!" -ForegroundColor Green
 Write-Host "================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -107,7 +107,7 @@ $attempt = 0
 do {
     try {
         $response = Invoke-WebRequest -Uri "http://localhost:8093/api/v1/health" `
-            -Headers @{"X-Tenant-ID" = "dims_meta"} `
+            -Headers @{"X-Tenant-ID" = "360iq_meta"} `
             -ErrorAction Stop
         Write-Host "✅ Backend is ready!" -ForegroundColor Green
         break

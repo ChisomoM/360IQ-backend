@@ -2,7 +2,7 @@ package models
 
 import "time"
 
-// ===== UNIDIMS Document Analytics Models =====
+// ===== 360IQ Document Analytics Models =====
 
 // TrendData is a monthly data point used across various trend charts.
 type TrendData struct {

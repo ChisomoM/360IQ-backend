@@ -272,14 +272,14 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 
 	// Create or update default super admin user
 	var superAdminUser models.User
-	err := db.Where("email = ? AND tenant_id = ?", "admin@unidims.com", tenantID).First(&superAdminUser).Error
+	err := db.Where("email = ? AND tenant_id = ?", cfg.SeedAdminEmail, tenantID).First(&superAdminUser).Error
 	if err != nil {
 		if gorm.ErrRecordNotFound == err {
 			// Create new super admin
-			hash, _ := bcrypt.GenerateFromPassword([]byte("password"), 12)
+			hash, _ := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), 12)
 			superAdminUser = models.User{
 				TenantID:     tenantID,
-				Email:        "admin@unidims.com",
+				Email:        cfg.SeedAdminEmail,
 				PasswordHash: string(hash),
 				RoleSlug:     "super_admin",
 				IsActive:     true,
@@ -291,7 +291,7 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 				logger.Errorf("Failed to seed super admin user: %v", err)
 				return err
 			}
-			logger.Info("Created default super admin user: admin@unidims.com / password")
+			logger.Infof("Created default super admin user: %s", cfg.SeedAdminEmail)
 		} else {
 			return err
 		}

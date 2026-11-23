@@ -21,15 +21,15 @@ type Manager struct {
 var instance *Manager
 var once sync.Once
 
-// Initialize sets up the application database connection using dims_app_user credentials.
-// dims_app_user has no BYPASSRLS so RLS policies are enforced on every query it issues.
+// Initialize sets up the application database connection using the app role credentials.
+// The app role has no BYPASSRLS so RLS policies are enforced on every query it issues.
 func Initialize(cfg *config.Config, logger *zap.SugaredLogger) error {
 	var err error
 	once.Do(func() {
 		instance = &Manager{}
 
 		username, password := resolveAppCreds(cfg)
-		dsn := buildDSN(cfg, "dims_main", username, password)
+		dsn := buildDSN(cfg, cfg.DBName, username, password)
 		instance.db, err = connectDB(dsn, cfg, logger)
 		if err != nil {
 			err = fmt.Errorf("failed to connect to database: %w", err)
@@ -45,11 +45,11 @@ func Initialize(cfg *config.Config, logger *zap.SugaredLogger) error {
 	return err
 }
 
-// ConnectMigrationDB returns a one-shot connection as dims_migration_user (BYPASSRLS).
+// ConnectMigrationDB returns a one-shot connection as the migration role (BYPASSRLS).
 // Used exclusively for RunMigrations and Seed at startup; caller must close the returned *gorm.DB.
 func ConnectMigrationDB(cfg *config.Config, logger *zap.SugaredLogger) (*gorm.DB, error) {
 	username, password := resolveMigrationCreds(cfg)
-	dsn := buildDSN(cfg, "dims_main", username, password)
+	dsn := buildDSN(cfg, cfg.DBName, username, password)
 	db, err := connectDB(dsn, cfg, logger)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect as migration user: %w", err)
@@ -97,7 +97,7 @@ func buildDSN(cfg *config.Config, dbName, username, password string) string {
 	)
 }
 
-// resolveAppCreds returns the runtime DB credentials (dims_app_user), falling back
+// resolveAppCreds returns the runtime DB credentials (app role), falling back
 // to the legacy single-role credentials when the per-role vars are absent.
 func resolveAppCreds(cfg *config.Config) (username, password string) {
 	username = cfg.DBAppUsername
@@ -111,7 +111,7 @@ func resolveAppCreds(cfg *config.Config) (username, password string) {
 	return
 }
 
-// resolveMigrationCreds returns the migration DB credentials (dims_migration_user),
+// resolveMigrationCreds returns the migration DB credentials (migration role),
 // falling back to the legacy single-role credentials when unset.
 func resolveMigrationCreds(cfg *config.Config) (username, password string) {
 	username = cfg.DBMigrationUsername

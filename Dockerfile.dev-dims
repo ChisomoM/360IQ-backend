@@ -2,8 +2,8 @@ FROM alpine:latest
 WORKDIR /app
 RUN apk --no-cache add ca-certificates
 
-COPY dims-backend .
-RUN chmod +x ./dims-backend
+COPY 360iq-backend .
+RUN chmod +x ./360iq-backend
 
 EXPOSE 8032
-CMD ["./dims-backend"]
+CMD ["./360iq-backend"]

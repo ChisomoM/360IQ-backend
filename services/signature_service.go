@@ -100,7 +100,7 @@ func (s *SignatureService) RequestSignature(db *gorm.DB, documentID, requesterID
 		}
 		body := fmt.Sprintf(
 			"<p>Hello %s,</p><p>You have been asked to sign the document <strong>%s</strong>.</p>"+
-				"%s<p>Please log in to UNIDIMS to review and sign.</p>",
+				"%s<p>Please log in to 360IQ to review and sign.</p>",
 			signer.FirstName, doc.Title, msgPart,
 		)
 		if err := s.emailService.SendHTMLEmail(signer.Email, subject, body); err != nil {

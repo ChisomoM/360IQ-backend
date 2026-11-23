@@ -21,6 +21,7 @@ import (
 type CalendarOAuthHandler struct {
 	googleOAuthService *services.GoogleOAuthService
 	logger             *zap.SugaredLogger
+	frontendURL        string
 }
 
 // OAuthState represents temporary OAuth state information
@@ -33,11 +34,17 @@ type OAuthState struct {
 var oauthStates = make(map[string]OAuthState)
 
 // NewCalendarOAuthHandler creates a new calendar OAuth handler
-func NewCalendarOAuthHandler(googleOAuthService *services.GoogleOAuthService, logger *zap.SugaredLogger) *CalendarOAuthHandler {
+func NewCalendarOAuthHandler(googleOAuthService *services.GoogleOAuthService, logger *zap.SugaredLogger, frontendURL string) *CalendarOAuthHandler {
 	return &CalendarOAuthHandler{
 		googleOAuthService: googleOAuthService,
 		logger:             logger,
+		frontendURL:        frontendURL,
 	}
+}
+
+// documentsURL is the frontend page users are sent back to after the OAuth flow.
+func (h *CalendarOAuthHandler) documentsURL() string {
+	return h.frontendURL + "/admin/documents"
 }
 
 // GoogleLoginRequest initiates Google OAuth flow
@@ -92,20 +99,20 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 	if errorParam != "" {
 		h.logger.Warnw("OAuth error from Google", "error", errorParam)
 		delete(oauthStates, state) // Clean up state
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error="+errorParam)
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error="+errorParam)
 	}
 
 	if code == "" {
 		h.logger.Warn("Missing authorization code")
 		delete(oauthStates, state) // Clean up state
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=missing_code")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=missing_code")
 	}
 
 	// Retrieve user context from state
 	oauthState, exists := oauthStates[state]
 	if !exists {
 		h.logger.Warnw("Invalid or expired state", "state", state)
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=invalid_state")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=invalid_state")
 	}
 
 	// Clean up state after use
@@ -118,7 +125,7 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 	token, err := h.googleOAuthService.ExchangeCodeForToken(ctx, code)
 	if err != nil {
 		h.logger.Errorw("Failed to exchange code for token", "error", err.Error())
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=token_exchange_failed")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=token_exchange_failed")
 	}
 
 	h.logger.Infow("Token acquired successfully", "userID", oauthState.UserID)
@@ -130,18 +137,18 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 	// EXEMPT: Google OAuth callback — Google redirects here without JWT or
 	// TenantMiddleware, so there is no pre-scoped DB in context. Reconstruct
 	// tenant scope from the OAuth state stored when the flow was initiated.
-	// Must use a transaction + SET LOCAL because dims_app_user is subject to RLS.
+	// Must use a transaction + SET LOCAL because the app DB role is subject to RLS.
 	tx := db.GetDB().Begin() // EXEMPT: Google OAuth callback — no TenantMiddleware, reconstructs scope via SET LOCAL below
 	if tx.Error != nil {
 		h.logger.Errorw("Failed to begin token save transaction", "error", tx.Error)
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=save_failed")
 	}
 	// set_config(name, value, is_local=true) — parameterizable equivalent of
 	// SET LOCAL (which rejects bind parameters with a syntax error).
 	if err := tx.Exec("SELECT set_config('app.tenant_id', ?, true)", oauthState.TenantID).Error; err != nil {
 		tx.Rollback()
 		h.logger.Errorw("Failed to set tenant context for token save", "error", err)
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=save_failed")
 	}
 	tenantDB := tx.Where("tenant_id = ?", oauthState.TenantID)
 
@@ -150,16 +157,16 @@ func (h *CalendarOAuthHandler) GoogleCallback(c echo.Context) error {
 	if err != nil {
 		tx.Rollback()
 		h.logger.Errorw("Failed to save calendar token", "error", err.Error(), "userID", oauthState.UserID)
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=save_failed")
 	}
 	if err := tx.Commit().Error; err != nil {
 		h.logger.Errorw("Failed to commit token save", "error", err)
-		return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_error=save_failed")
+		return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_error=save_failed")
 	}
 
 	h.logger.Infow("Calendar token saved successfully", "tokenID", calendarToken.ID, "userID", oauthState.UserID)
 
-	return c.Redirect(http.StatusFound, "http://localhost:5173/admin/documents?calendar_success=1")
+	return c.Redirect(http.StatusFound, h.documentsURL()+"?calendar_success=1")
 }
 
 // DisconnectGoogleCalendar disconnects the user's Google Calendar

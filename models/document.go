@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// Document represents a document in the UNIDIMS system
+// Document represents a document in the 360IQ system
 type Document struct {
 	TenantBaseModel
 
@@ -49,7 +49,7 @@ type Document struct {
 	LastModifiedByID *uuid.UUID `json:"last_modified_by_id" gorm:"type:uuid"`
 	LastModifiedBy   *User      `json:"last_modified_by,omitempty" gorm:"foreignKey:LastModifiedByID"`
 
-	// Encryption (UNIDIMS Pillar 7)
+	// Encryption (360IQ Pillar 7)
 	IsEncrypted    bool   `json:"is_encrypted" gorm:"default:false;index"`
 	EncryptionKey  string `json:"-" gorm:"column:encryption_key"` // Hidden from JSON responses
 	EncryptionAlgo string `json:"encryption_algo"`                // AES-256-GCM

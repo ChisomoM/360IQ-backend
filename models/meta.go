@@ -14,8 +14,8 @@ type TenantBranding struct {
 	AccentColor       string `json:"accent_color"`       // e.g., #172E70 - tertiary accent
 	DestructiveColor  string `json:"destructive_color"`  // e.g., #dc2626 - error/danger indicator
 	SuccessColor      string `json:"success_color"`      // e.g., #10b981 - success/positive indicator
-	ShortName         string `json:"short_name"`         // avec
-	LongName          string `json:"long_name"`          // AVEC (Association for Vocational and Educational Change)
+	ShortName         string `json:"short_name"`         // 360iq
+	LongName          string `json:"long_name"`          // 360IQ
 	Tagline           string `json:"tagline"`
 }
 
@@ -35,9 +35,12 @@ type Tenant struct {
 	Features string `json:"features" gorm:"type:jsonb"`           // JSON features flags
 }
 
-// AvecAdmin represents a super admin user
-type AvecAdmin struct {
+// IQ360Admin represents a platform (ControlHub) super admin user
+type IQ360Admin struct {
 	BaseModel
 	Email        string `json:"email" gorm:"unique;not null"`
 	PasswordHash string `json:"-" gorm:"not null"`
 }
+
+// TableName sets the table explicitly so it does not depend on GORM's naming of "IQ360".
+func (IQ360Admin) TableName() string { return "iq360_admins" }

@@ -1,11 +1,11 @@
 #!/usr/bin/env pwsh
 
-# DIMS Development Environment Startup Script
+# 360IQ Development Environment Startup Script
 # This script starts all development services (Backend, Frontend, PostgreSQL, MinIO)
 
 $ErrorActionPreference = "Stop"
 
-Write-Host " Starting DIMS Development Environment..." -ForegroundColor Green
+Write-Host " Starting 360IQ Development Environment..." -ForegroundColor Green
 Write-Host "================================================" -ForegroundColor Cyan
 
 # Check if docker is installed
@@ -27,15 +27,15 @@ if (-not (Test-Path ".env.dev")) {
     Write-Host "Creating .env.dev file..." -ForegroundColor Yellow
 
 $envContent = @"
-DB_PASSWORD=dims_dev_pass_12345
-MINIO_ACCESS_KEY=dimsadmin
-MINIO_SECRET_KEY=dimsadmin123
+DB_PASSWORD=360iq_dev_pass_12345
+MINIO_ACCESS_KEY=360iqadmin
+MINIO_SECRET_KEY=360iqadmin123
 JWT_SECRET=dev_jwt_secret_12345_change_me_to_random_string
 SMTP_HOST=smtp.gmail.com
 SMTP_PORT=587
 SMTP_USERNAME=your_email@gmail.com
 SMTP_PASSWORD=your_app_password
-SMTP_FROM_EMAIL=noreply@dims.dev
+SMTP_FROM_EMAIL=noreply@360iq.dev
 "@
 
     Set-Content -Path ".env.dev" -Value $envContent
@@ -47,19 +47,19 @@ if (-not (Test-Path "docker/init-meta.sql")) {
     Write-Host "Creating database initialization script..." -ForegroundColor Yellow
 
 $sqlContent = @"
--- Initialize DIMS Meta Database Only
-CREATE DATABASE dims_meta 
+-- Initialize 360IQ Meta Database Only
+CREATE DATABASE "360iq_meta"
   ENCODING 'UTF8' 
   LC_COLLATE 'en_US.UTF-8' 
   LC_CTYPE 'en_US.UTF-8';
 
-\c dims_meta
+\c "360iq_meta"
 
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 
-GRANT ALL PRIVILEGES ON DATABASE dims_meta TO dims_user;
-GRANT ALL PRIVILEGES ON SCHEMA public TO dims_user;
+GRANT ALL PRIVILEGES ON DATABASE "360iq_meta" TO "360iq_user";
+GRANT ALL PRIVILEGES ON SCHEMA public TO "360iq_user";
 "@
 
     Set-Content -Path "docker/init-meta.sql" -Value $sqlContent
@@ -80,7 +80,7 @@ docker-compose -f docker-compose.dev.yml up -d
 
 Write-Host ""
 Write-Host "================================================" -ForegroundColor Cyan
-Write-Host "DIMS Development Environment Started!" -ForegroundColor Green
+Write-Host "360IQ Development Environment Started!" -ForegroundColor Green
 Write-Host "================================================" -ForegroundColor Cyan
 Write-Host ""
 
@@ -88,8 +88,8 @@ Write-Host "ENDPOINTS:" -ForegroundColor Yellow
 Write-Host "Frontend:      http://localhost:3073"
 Write-Host "Backend:       http://localhost:8091/api/v1"
 Write-Host "MinIO (API):   http://localhost:9071"
-Write-Host "MinIO (Web):   http://localhost:9161 (dimsadmin / dimsadmin123)"
-Write-Host "PostgreSQL:    localhost:5473 (dims_user / dims_dev_pass_12345)"
+Write-Host "MinIO (Web):   http://localhost:9161 (360iqadmin / 360iqadmin123)"
+Write-Host "PostgreSQL:    localhost:5473 (360iq_user / 360iq_dev_pass_12345)"
 Write-Host ""
 
 Write-Host "USEFUL COMMANDS:" -ForegroundColor Yellow
@@ -113,7 +113,7 @@ Write-Host "CREATE A NEW TENANT:" -ForegroundColor Yellow
 
 `$body = @{
     name = "ZAMU"
-    db_name = "dims_uat"
+    db_name = "360iq_uat"
     admin_email = "admin@zamu.org"
     admin_password = "SecurePass123!"
 } | ConvertTo-Json
@@ -141,7 +141,7 @@ do {
 
         $response = Invoke-WebRequest `
             -Uri "http://localhost:8091/api/v1/health" `
-            -Headers @{ "X-Tenant-ID" = "dims_meta" } `
+            -Headers @{ "X-Tenant-ID" = "360iq_meta" } `
             -ErrorAction Stop
 
         Write-Host "Backend is ready!" -ForegroundColor Green

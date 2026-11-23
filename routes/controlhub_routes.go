@@ -14,7 +14,7 @@ func (r *Router) setupControlHubRoutes(e *echo.Echo, tenantHandler tenants.Handl
 	// Uses /controlhub/auth path (without /api/v1) to distinguish from tenant auth
 	auth := e.Group("/controlhub/auth")
 	{
-		auth.POST("/login", tenantHandler.LoginAvecAdmin)
+		auth.POST("/login", tenantHandler.LoginIQ360Admin)
 		auth.POST("/refresh", tenantHandler.RefreshToken)
 		auth.POST("/logout", tenantHandler.Logout)
 	}
@@ -24,7 +24,7 @@ func (r *Router) setupControlHubRoutes(e *echo.Echo, tenantHandler tenants.Handl
 	// Will be removed in v2.0 - keep for backward compatibility during transition
 	authV1 := e.Group("/api/v1/controlhub/auth")
 	{
-		authV1.POST("/login", tenantHandler.LoginAvecAdmin)
+		authV1.POST("/login", tenantHandler.LoginIQ360Admin)
 		authV1.POST("/refresh", tenantHandler.RefreshToken)
 		authV1.POST("/logout", tenantHandler.Logout)
 	}

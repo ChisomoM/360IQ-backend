@@ -66,7 +66,7 @@ func (s *PDFService) GenerateMembershipForm(user *models.User) ([]byte, error) {
 	// Footer / Verification
 	pdf.SetFont("Arial", "I", 8)
 	pdf.CellFormat(0, 5, fmt.Sprintf("Generated on %s", user.CreatedAt.Format("2006-01-02 15:04:05")), "0", 1, "R", false, 0, "")
-	pdf.CellFormat(0, 5, "DIMS Management System", "0", 1, "R", false, 0, "")
+	pdf.CellFormat(0, 5, "360IQ Management System", "0", 1, "R", false, 0, "")
 
 	var buf bytes.Buffer
 	err := pdf.Output(&buf)

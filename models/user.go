@@ -85,7 +85,7 @@ type User struct {
 	// Department Assignments - many-to-many for admins
 	Departments []Department `json:"departments,omitempty" gorm:"many2many:user_departments;"`
 
-	// University-specific Fields (UNIDIMS)
+	// University-specific Fields (360IQ)
 	StaffNumber  string      `json:"staff_number" gorm:"index"`            // University staff ID
 	DepartmentID *uuid.UUID  `json:"department_id" gorm:"type:uuid;index"` // Foreign key to Department (single primary dept)
 	Department   *Department `json:"department,omitempty" gorm:"foreignKey:DepartmentID"`
