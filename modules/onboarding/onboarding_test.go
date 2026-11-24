@@ -336,3 +336,11 @@ func TestClaimInvitationHandler(t *testing.T) {
 		t.Errorf("expected status 200, got %d", rec.Code)
 	}
 }
+
+func (m *mockService) InitiateOnboarding(db *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
+	return nil, nil
+}
+
+func (m *mockService) LatestDebug(db *gorm.DB) (*InvitationPreviewResponse, error) {
+	return nil, nil
+}
