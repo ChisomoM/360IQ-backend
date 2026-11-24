@@ -11,13 +11,14 @@ import (
 // reach person/company profiles only when a user confirms them.
 type Capture struct {
 	TenantBaseModel
-	CreatedBy uuid.UUID `json:"created_by" gorm:"type:uuid;not null;index"`
-	ClientKey string    `json:"-" gorm:"index"` // client-generated id that makes create calls idempotent
-	Method    string    `json:"method" gorm:"not null"`
-	Status    string    `json:"status" gorm:"not null;index"`
-	EventName string    `json:"event_name"`
-	Dictated  bool      `json:"dictated"`
-	TZOffset  int       `json:"-"` // minutes east of UTC of the capturing browser, for timeline times
+	CreatedBy   uuid.UUID `json:"created_by" gorm:"type:uuid;not null;index"`
+	ClientKey   string    `json:"-" gorm:"index"` // client-generated id that makes create calls idempotent
+	ContentHash string    `json:"-"`              // what the client key was first used for
+	Method      string    `json:"method" gorm:"not null"`
+	Status      string    `json:"status" gorm:"not null;index"`
+	EventName   string    `json:"event_name"`
+	Dictated    bool      `json:"dictated"`
+	TZOffset    int       `json:"-"` // minutes east of UTC of the capturing browser, for timeline times
 
 	RawText    string `json:"-" gorm:"type:text"` // typed note text, or the transcript of a voice debrief
 	Segments   string `json:"-" gorm:"type:text"` // JSON transcript segments with timestamps

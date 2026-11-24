@@ -36,6 +36,8 @@ func (r *Router) setupCaptureRoutes(api *echo.Group, h *captures.Handler) {
 
 	g.GET("/:id", h.Get, either)
 	g.GET("/:id/image", h.Image, either)
+	g.GET("/:id/audio", h.Audio, either)
+	g.POST("/:id/transcript", h.Transcript, either)
 	g.PUT("/:id", h.SaveDraft, review)
 	g.POST("/:id/retry", h.Retry, either)
 	g.POST("/:id/confirm", h.Confirm, review, manage)

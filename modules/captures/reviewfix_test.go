@@ -1,0 +1,166 @@
+package captures_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"backend/external/clients"
+	"backend/models"
+	"backend/modules/captures"
+)
+
+// H1: a late AI result must not resurrect a rejected capture.
+func TestLateAIResultCannotResurrectRejectedCapture(t *testing.T) {
+	e := newEnv(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	e.ai.Text = func(string) (string, error) {
+		close(started)
+		<-release
+		return `{"fields":[{"key":"person_first_name","value":"Late","confidence":0.9}]}`, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		e.svc.Submit(e.db, e.sales, captures.CreateInput{Method: captures.MethodNote, ClientKey: key(), Text: "met someone"})
+		close(done)
+	}()
+	<-started
+	var row models.Capture
+	if err := e.db.Where("status = ?", captures.StatusProcessing).First(&row).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := e.svc.Reject(e.db, e.sales, row.ID); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	<-done
+	got := e.reload(&row)
+	if got.Status != captures.StatusRejected || got.Extraction != "" || got.RawText != "" {
+		t.Fatalf("rejected capture was changed by the late result: status=%s extraction=%q", got.Status, got.Extraction)
+	}
+}
+
+// H1: a result from an earlier attempt must not overwrite a newer attempt.
+func TestLateResultFromSupersededAttemptIsDiscarded(t *testing.T) {
+	e := newEnv(t)
+	started, release := make(chan struct{}), make(chan struct{})
+	e.ai.Text = func(string) (string, error) {
+		close(started)
+		<-release
+		return `{"fields":[{"key":"person_first_name","value":"Old","confidence":0.9}]}`, nil
+	}
+	done := make(chan struct{})
+	go func() {
+		e.svc.Submit(e.db, e.sales, captures.CreateInput{Method: captures.MethodNote, ClientKey: key(), Text: "met someone"})
+		close(done)
+	}()
+	<-started
+	var row models.Capture
+	e.db.Where("status = ?", captures.StatusProcessing).First(&row)
+	// reaped and retried: a newer attempt now owns the capture
+	e.db.Model(&models.Capture{}).Where("id = ?", row.ID).Update("ai_attempts", 2)
+	close(release)
+	<-done
+	got := e.reload(&row)
+	if got.Status != captures.StatusProcessing || got.Extraction != "" {
+		t.Fatalf("stale attempt wrote its result: status=%s", got.Status)
+	}
+}
+
+// H7: a retry is never acknowledged for a capture whose file was not stored.
+func TestRetryNeverAcknowledgesCaptureWithoutItsFile(t *testing.T) {
+	e := newEnv(t)
+	k := key()
+	in := captures.CreateInput{Method: captures.MethodCard, ClientKey: k, Data: jpegBytes, DeclaredMIME: "image/jpeg"}
+	e.store.PutErr = errors.New("minio down")
+	if _, err := e.svc.Submit(e.db, e.sales, in); !errors.Is(err, captures.ErrUnavailable) {
+		t.Fatalf("want unavailable, got %v", err)
+	}
+	if e.count(&models.Capture{}, "client_key = ?", k) != 0 {
+		t.Fatal("no row may exist without its file")
+	}
+	e.store.PutErr = nil
+	c, err := e.svc.Submit(e.db, e.sales, in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.Get(context.Background(), e.reload(c).MediaKey); err != nil {
+		t.Fatalf("an acknowledged capture must have its file: %v", err)
+	}
+	c2, err := e.svc.Submit(e.db, e.sales, in)
+	if err != nil || c2.ID != c.ID || e.store.Count() != 1 {
+		t.Fatalf("retry: %v files=%d", err, e.store.Count())
+	}
+}
+
+// M10: the same client key with different content is a conflict.
+func TestSameClientKeyDifferentContentIsConflict(t *testing.T) {
+	e := newEnv(t)
+	k := key()
+	if _, err := e.svc.Submit(e.db, e.sales, captures.CreateInput{Method: captures.MethodNote, ClientKey: k, Text: "first"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.svc.Submit(e.db, e.sales, captures.CreateInput{Method: captures.MethodNote, ClientKey: k, Text: "first"}); err != nil {
+		t.Fatalf("identical retry must succeed: %v", err)
+	}
+	_, err := e.svc.Submit(e.db, e.sales, captures.CreateInput{Method: captures.MethodNote, ClientKey: k, Text: "something else entirely"})
+	if !errors.Is(err, captures.ErrConflict) {
+		t.Fatalf("want conflict, got %v", err)
+	}
+}
+
+// L7: files with no capture are cleaned, files of captures never are.
+func TestOrphanBlobsArePurged(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.card(e.sales)
+	e.store.Put(ctx, "captures/tenant-a/orphan.jpg", "image/jpeg", jpegBytes)
+	e.store.Modified["captures/tenant-a/orphan.jpg"] = e.now.Add(-48 * time.Hour)
+	e.store.Put(ctx, "captures/tenant-a/fresh.jpg", "image/jpeg", jpegBytes) // may still get its row
+	if n := e.svc.PurgeOrphanBlobs(e.db); n != 1 {
+		t.Fatalf("removed %d, want 1", n)
+	}
+	if ok, _ := e.store.Exists(ctx, e.reload(c).MediaKey); !ok {
+		t.Error("a capture's file was removed")
+	}
+	if ok, _ := e.store.Exists(ctx, "captures/tenant-a/fresh.jpg"); !ok {
+		t.Error("a fresh file was removed")
+	}
+}
+
+// H8: playback is authorised and a typed transcript finishes a failed recording.
+func TestFailedRecordingCanBePlayedAndTranscribedByHand(t *testing.T) {
+	e := newEnv(t)
+	e.ai.Media = func(clients.MediaRequest) (string, error) { return "", errors.New("down") }
+	c := e.voice(e.sales)
+	if data, mime, err := e.svc.Media(e.db, e.sales, c, captures.MediaAudio); err != nil || len(data) == 0 || !strings.HasPrefix(mime, "audio/") {
+		t.Fatalf("owner playback: %v", err)
+	}
+	if _, _, err := e.svc.Media(e.db, e.other, c, captures.MediaAudio); err == nil {
+		t.Error("another tenant must not hear it")
+	}
+	if _, err := e.svc.SetTranscript(e.db, e.other, c.ID, "x"); err == nil {
+		t.Error("another tenant cannot set a transcript")
+	}
+	e.svc.AI = nil
+	out, err := e.svc.SetTranscript(e.db, e.sales, c.ID, "Met Tendai Zulu\nNeeds 5 pumps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.store.Count() != 0 || out.RawText == "" {
+		t.Errorf("transcript saved and recording removed: files=%d", e.store.Count())
+	}
+}
+
+func TestVoiceUnavailableWithoutAudioProvider(t *testing.T) {
+	e := newEnv(t)
+	if !e.svc.VoiceAvailable() {
+		t.Error("fake AI with store is voice capable")
+	}
+	e.svc.AI = nil
+	if e.svc.VoiceAvailable() {
+		t.Error("no AI means no voice")
+	}
+}

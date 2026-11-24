@@ -169,7 +169,11 @@ type AIConfig struct {
 type CaptureAI struct {
 	text  []TextCompleter
 	media []MediaGenerator
+	audio bool
 }
+
+// AudioCapable reports whether a configured provider can read audio (Gemini can; Claude cannot).
+func (a *CaptureAI) AudioCapable() bool { return a.audio }
 
 // NewCaptureAI returns nil when no provider has a key. Unlike NewGeminiClient and
 // NewClaudeClient it never substitutes a built-in key.
@@ -182,6 +186,7 @@ func NewCaptureAI(cfg AIConfig) *CaptureAI {
 		g := &GeminiClient{apiKey: cfg.GeminiKey, model: cfg.GeminiModel, httpClient: &http.Client{Timeout: mediaTimeout}}
 		ai.text = append(ai.text, g)
 		ai.media = append(ai.media, g)
+		ai.audio = true
 	}
 	addClaude := func() {
 		if cfg.ClaudeKey == "" {

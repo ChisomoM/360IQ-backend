@@ -134,7 +134,8 @@ func (h *Handler) Meta(c echo.Context) error {
 		"limits": map[string]interface{}{
 			"image_bytes": MaxImageBytes, "audio_bytes": MaxAudioBytes, "audio_seconds": MaxAudioSeconds, "note_chars": maxNoteRunes,
 		},
-		"audio_retention_hours": int(h.svc.RetainFailedAudio.Hours()),
+		"audio_retention_hours": 0, // a recording is kept until it is transcribed, rejected or finished by hand
+		"voice_available":       h.svc.VoiceAvailable(),
 		"uncertain_below":       UncertainBelow,
 		"fields":                Fields,
 		"recent_events":         events,
@@ -304,13 +305,55 @@ func (h *Handler) Image(c echo.Context) error {
 	if err != nil {
 		return fail(c, rc, err)
 	}
-	data, mime, err := h.svc.Media(rc.db, rc.actor, cp)
+	data, mime, err := h.svc.Media(rc.db, rc.actor, cp, MediaImage)
 	if err != nil {
 		return fail(c, rc, err)
 	}
 	c.Response().Header().Set("Cache-Control", "private, no-store")
 	c.Response().Header().Set("X-Content-Type-Options", "nosniff")
 	return c.Blob(http.StatusOK, mime, data)
+}
+
+// Audio streams the recording of a voice capture whose transcription failed, to
+// a user who may read the capture's raw content.
+func (h *Handler) Audio(c echo.Context) error {
+	rc, err := h.ctx(c)
+	if err != nil {
+		return unauthorized(c)
+	}
+	cp, err := h.load(c, rc)
+	if err != nil {
+		return fail(c, rc, err)
+	}
+	data, mime, err := h.svc.Media(rc.db, rc.actor, cp, MediaAudio)
+	if err != nil {
+		return fail(c, rc, err)
+	}
+	c.Response().Header().Set("Cache-Control", "private, no-store")
+	c.Response().Header().Set("X-Content-Type-Options", "nosniff")
+	return c.Blob(http.StatusOK, mime, data)
+}
+
+// Transcript stores a transcript typed by the user for a recording the AI could not read.
+func (h *Handler) Transcript(c echo.Context) error {
+	rc, cp, err := h.writable(c)
+	if err != nil {
+		if rc == nil {
+			return unauthorized(c)
+		}
+		return fail(c, rc, err)
+	}
+	var body struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(c.Request().Body, 256<<10)).Decode(&body); err != nil {
+		return fail(c, rc, invalid("invalid request body"))
+	}
+	out, err := h.svc.SetTranscript(rc.db, rc.actor, cp.ID, body.Text)
+	if err != nil {
+		return fail(c, rc, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(h.svc.View(rc.db, rc.actor, out, nil, nil)))
 }
 
 // SaveDraft stores review edits.

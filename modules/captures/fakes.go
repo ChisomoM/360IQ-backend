@@ -3,7 +3,9 @@ package captures
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync"
+	"time"
 
 	"backend/external/clients"
 )
@@ -45,13 +47,16 @@ func (f *FakeAI) GenerateFromMedia(_ context.Context, req clients.MediaRequest) 
 type MemoryStore struct {
 	mu           sync.Mutex
 	Files        map[string][]byte
+	Modified     map[string]time.Time
 	PutErr       error
 	DeleteErr    error // Delete fails
 	KeepOnDelete bool  // Delete reports success but the file stays (checks that deletion is verified)
 }
 
 // NewMemoryStore returns an empty store.
-func NewMemoryStore() *MemoryStore { return &MemoryStore{Files: map[string][]byte{}} }
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{Files: map[string][]byte{}, Modified: map[string]time.Time{}}
+}
 
 func (m *MemoryStore) Put(_ context.Context, key, _ string, data []byte) error {
 	m.mu.Lock()
@@ -60,6 +65,7 @@ func (m *MemoryStore) Put(_ context.Context, key, _ string, data []byte) error {
 		return m.PutErr
 	}
 	m.Files[key] = append([]byte(nil), data...)
+	m.Modified[key] = time.Now().UTC()
 	return nil
 }
 
@@ -97,4 +103,17 @@ func (m *MemoryStore) Count() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return len(m.Files)
+}
+
+// List implements BlobLister.
+func (m *MemoryStore) List(_ context.Context, prefix string) ([]BlobInfo, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []BlobInfo
+	for k := range m.Files {
+		if strings.HasPrefix(k, prefix) {
+			out = append(out, BlobInfo{Key: k, Modified: m.Modified[k]})
+		}
+	}
+	return out, nil
 }

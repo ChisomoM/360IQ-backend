@@ -510,11 +510,11 @@ func TestFailedTranscriptionKeepsAudioUntilRetryFinishOrExpiry(t *testing.T) {
 	if strings.Contains(c.AIError, "secret") {
 		t.Error("the stored error is a short code, never provider text")
 	}
-	if e.store.Count() != 1 || e.reload(c).MediaDeleteAfter == nil {
-		t.Fatal("the recording is kept so the user can retry, with a deadline")
+	if e.store.Count() != 1 || e.reload(c).MediaDeleteAfter != nil {
+		t.Fatal("the recording is kept so the user can retry, with no deadline")
 	}
 	v := e.svc.View(e.db, e.sales, c, nil, nil)
-	if !v.AudioKept || v.AudioDeleteBy == nil || !v.CanRetry {
+	if !v.AudioKept || v.AudioDeleteBy != nil || !v.CanRetry || !v.CanPlayAudio {
 		t.Errorf("the view must say a recording is kept: %+v", v)
 	}
 	// before the deadline the sweep leaves it alone
@@ -535,16 +535,17 @@ func TestFailedTranscriptionKeepsAudioUntilRetryFinishOrExpiry(t *testing.T) {
 		t.Error("only a failed capture can be retried")
 	}
 
-	// a recording whose transcription keeps failing is removed by the sweep after 24 hours
+	// H8: a recording whose transcription keeps failing is NOT purged after 24 hours
 	e.ai.Media = func(req clients.MediaRequest) (string, error) { return "", errors.New("down") }
 	c2 := e.voice(e.sales)
-	e.now = e.now.Add(captures.RetainFailedAudioFor + time.Minute)
-	if removed, failed := e.svc.PurgeDueMedia(e.db); removed != 1 || failed != 0 || e.store.Count() != 0 {
-		t.Errorf("expiry sweep: removed=%d failed=%d files=%d", removed, failed, e.store.Count())
+	e.now = e.now.Add(30 * 24 * time.Hour)
+	if removed, _ := e.svc.PurgeDueMedia(e.db); removed != 0 || e.store.Count() != 1 {
+		t.Errorf("an untranscribed recording must survive the sweep: removed=%d files=%d", removed, e.store.Count())
 	}
-	if e.reload(c2).MediaDeletedAt == nil {
-		t.Error("the deletion is recorded")
+	if e.reload(c2).MediaDeletedAt != nil {
+		t.Error("no deletion may be recorded")
 	}
+	e.svc.Reject(e.db, e.sales, c2.ID)
 
 	// finishing by hand or rejecting also removes it
 	e.now = time.Now().UTC()
@@ -952,10 +953,10 @@ func TestRawContentMaskedForOthersWithoutViewSensitive(t *testing.T) {
 	}
 	var cardRow models.Capture
 	e.db.First(&cardRow, "id = ?", card.ID)
-	if _, _, err := e.svc.Media(e.db, e.sales, &cardRow); !errors.Is(err, captures.ErrForbidden) {
+	if _, _, err := e.svc.Media(e.db, e.sales, &cardRow, captures.MediaImage); !errors.Is(err, captures.ErrForbidden) {
 		t.Errorf("image for another user's card: %v", err)
 	}
-	if data, mime, err := e.svc.Media(e.db, e.admin, &cardRow); err != nil || mime != "image/jpeg" || len(data) == 0 {
+	if data, mime, err := e.svc.Media(e.db, e.admin, &cardRow, captures.MediaImage); err != nil || mime != "image/jpeg" || len(data) == 0 {
 		t.Errorf("an authorised viewer gets the image: %v %s", err, mime)
 	}
 	// the duplicate matches shown to them do not reveal which detail matched
@@ -989,7 +990,7 @@ func TestRawContentMaskedForOthersWithoutViewSensitive(t *testing.T) {
 	}
 	var ownRow models.Capture
 	e.db.First(&ownRow, "id = ?", own.ID)
-	if _, _, err := e.svc.Media(e.db, e.sales, &ownRow); err != nil {
+	if _, _, err := e.svc.Media(e.db, e.sales, &ownRow, captures.MediaImage); err != nil {
 		t.Errorf("own image: %v", err)
 	}
 	if _, err := e.svc.Confirm(e.db, e.sales, own.ID, captures.Draft{Fields: e.acceptAll(e.sales, own).Fields, Person: captures.EntityChoice{Action: "create"}}); err != nil {
@@ -999,7 +1000,7 @@ func TestRawContentMaskedForOthersWithoutViewSensitive(t *testing.T) {
 	if captures.RawVisible(e.sales, &ownRow) {
 		t.Error("after review the capturing user sees the same masked values as on the profile")
 	}
-	if _, _, err := e.svc.Media(e.db, e.sales, &ownRow); !errors.Is(err, captures.ErrForbidden) {
+	if _, _, err := e.svc.Media(e.db, e.sales, &ownRow, captures.MediaImage); !errors.Is(err, captures.ErrForbidden) {
 		t.Errorf("image after review for a user without view_sensitive: %v", err)
 	}
 }

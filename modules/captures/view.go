@@ -52,6 +52,7 @@ type CaptureView struct {
 	Text          string                `json:"text"` // typed note text (not for voice)
 	HasImage      bool                  `json:"has_image"`
 	AudioKept     bool                  `json:"audio_kept"` // a recording is still stored (failed transcription)
+	CanPlayAudio  bool                  `json:"can_play_audio"`
 	AudioDeleteBy *time.Time            `json:"audio_delete_by,omitempty"`
 	Draft         *Draft                `json:"draft,omitempty"`
 	PersonMatch   *profiles.MatchResult `json:"person_match"`
@@ -143,6 +144,7 @@ func (s *Service) View(db *gorm.DB, actor profiles.Actor, c *models.Capture, per
 		HasImage:  c.MediaKind == MediaImage && c.MediaKey != "" && raw,
 		AudioKept: c.MediaKind == MediaAudio && c.MediaKey != "" && c.MediaDeletedAt == nil,
 	}
+	v.CanPlayAudio = v.AudioKept && raw
 	if v.AudioKept && c.MediaDeleteAfter != nil {
 		t := *c.MediaDeleteAfter
 		v.AudioDeleteBy = &t
@@ -407,9 +409,9 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 	return out, nil
 }
 
-// Media returns the stored image of a capture for an authorised actor.
-func (s *Service) Media(db *gorm.DB, actor profiles.Actor, c *models.Capture) ([]byte, string, error) {
-	if c.MediaKind != MediaImage || c.MediaKey == "" || s.Blobs == nil {
+// Media returns the stored file of the given kind (MediaImage or MediaAudio) for an authorised actor.
+func (s *Service) Media(db *gorm.DB, actor profiles.Actor, c *models.Capture, kind string) ([]byte, string, error) {
+	if c.TenantID != actor.TenantID || c.MediaKind != kind || c.MediaKey == "" || c.MediaDeletedAt != nil || s.Blobs == nil {
 		return nil, "", ErrNotFound
 	}
 	if !RawVisible(actor, c) {

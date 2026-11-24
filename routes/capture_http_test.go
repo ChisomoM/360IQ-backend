@@ -210,7 +210,7 @@ func TestCaptureFlowOverHTTP(t *testing.T) {
 	if dig(m, "data", "status") != "NEEDS_REVIEW" || dig(m, "data", "event_name") != "Mulungushi Expo 2026" {
 		t.Fatalf("%v", m)
 	}
-	if code, resp = c.upload("/api/v1/captures/card", "user", "card.jpg", "image/jpeg", httpJPEG, map[string]string{"client_key": "card-key-0001"}); code != 200 || dig(jsonOf(t, resp), "data", "id") != id {
+	if code, resp = c.upload("/api/v1/captures/card", "user", "card.jpg", "image/jpeg", httpJPEG, map[string]string{"client_key": "card-key-0001", "event_name": "Mulungushi Expo 2026", "tz_offset": "120"}); code != 200 || dig(jsonOf(t, resp), "data", "id") != id {
 		t.Errorf("a repeated upload with the same key returns the same capture: %d %s", code, resp)
 	}
 	_, resp = c.do("GET", "/api/v1/captures/count", "user", "")

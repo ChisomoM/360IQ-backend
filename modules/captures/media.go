@@ -8,6 +8,7 @@ import (
 	"io"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -138,6 +139,18 @@ type BlobStore interface {
 	Exists(ctx context.Context, key string) (bool, error)
 }
 
+// BlobInfo describes a stored file.
+type BlobInfo struct {
+	Key      string
+	Modified time.Time
+}
+
+// BlobLister is implemented by stores that can list their files, which the
+// orphan sweep needs.
+type BlobLister interface {
+	List(ctx context.Context, prefix string) ([]BlobInfo, error)
+}
+
 // ErrBlobMissing is returned by Get when the object does not exist.
 var ErrBlobMissing = errors.New("file not found")
 
@@ -212,4 +225,16 @@ func (m *MinioStore) Exists(ctx context.Context, key string) (bool, error) {
 
 func blobKey(tenant, id, mime string) string {
 	return fmt.Sprintf("captures/%s/%s%s", tenant, id, extFor(mime))
+}
+
+// List returns the files under a prefix.
+func (m *MinioStore) List(ctx context.Context, prefix string) ([]BlobInfo, error) {
+	var out []BlobInfo
+	for o := range m.Client.ListObjects(ctx, m.Bucket, minio.ListObjectsOptions{Prefix: prefix, Recursive: true}) {
+		if o.Err != nil {
+			return out, o.Err
+		}
+		out = append(out, BlobInfo{Key: o.Key, Modified: o.LastModified})
+	}
+	return out, nil
 }
