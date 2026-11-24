@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -68,6 +69,16 @@ func fail(c echo.Context, err error) error {
 	}
 	c.Logger().Errorf("profiles: %v", err)
 	return c.JSON(http.StatusInternalServerError, response.Error("Something went wrong. Please try again."))
+}
+
+// decodeBody reads a JSON object. It does not use c.Bind, which would also copy
+// path parameters such as :id into the map.
+func decodeBody(c echo.Context) (map[string]interface{}, error) {
+	var body map[string]interface{}
+	if err := json.NewDecoder(c.Request().Body).Decode(&body); err != nil {
+		return nil, err
+	}
+	return body, nil
 }
 
 func badRequest(c echo.Context, msg string) error {
@@ -286,8 +297,8 @@ func (h *Handler) UpdatePerson(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	var body map[string]interface{}
-	if err := c.Bind(&body); err != nil {
+	body, err := decodeBody(c)
+	if err != nil {
 		return badRequest(c, "Invalid request body")
 	}
 	in := UpdatePersonInput{Fields: map[string]string{}}
@@ -667,8 +678,8 @@ func (h *Handler) UpdateCompany(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	var body map[string]interface{}
-	if err := c.Bind(&body); err != nil {
+	body, err := decodeBody(c)
+	if err != nil {
 		return badRequest(c, "Invalid request body")
 	}
 	in := UpdateCompanyInput{Fields: map[string]string{}}
