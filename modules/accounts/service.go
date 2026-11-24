@@ -3,9 +3,11 @@ package accounts
 import (
 	"backend/global"
 	"backend/models"
+	"backend/modules/profiles"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -67,7 +69,7 @@ func validateBuyingRole(role string) error {
 		return nil
 	}
 	switch role {
-	case "DECISION_MAKER", "ECONOMIC_BUYER", "CHAMPION", "INFLUENCER", "GATEKEEPER", "USER":
+	case "DECISION_MAKER", "ECONOMIC_BUYER", "CHAMPION", "INFLUENCER", "GATEKEEPER", "USER", "PROCUREMENT", "BLOCKER":
 		return nil
 	}
 	return errors.New("invalid buying role")
@@ -202,11 +204,15 @@ func mapToContactDTO(c *models.Contact) *ContactDTO {
 	if c.Account != nil {
 		accountName = c.Account.Name
 	}
+	accountID := ""
+	if c.AccountID != nil {
+		accountID = c.AccountID.String()
+	}
 	return &ContactDTO{
 		ID:          c.ID.String(),
 		CreatedAt:   c.CreatedAt,
 		UpdatedAt:   c.UpdatedAt,
-		AccountID:   c.AccountID.String(),
+		AccountID:   accountID,
 		AccountName: accountName,
 		FirstName:   c.FirstName,
 		LastName:    c.LastName,
@@ -320,7 +326,10 @@ func (s *service) CreateAccount(db *gorm.DB, tenantID string, req CreateAccountR
 		Tags:               tagsJSON,
 		Notes:              req.Notes,
 		Status:             status,
+		Aliases:            "[]",
+		Sites:              "[]",
 	}
+	profiles.RecomputeAccount(account)
 
 	if err := db.Create(account).Error; err != nil {
 		return nil, err
@@ -336,23 +345,35 @@ func (s *service) GetAccount(db *gorm.DB, id string) (*AccountDTO, error) {
 	account := &models.Account{}
 	if err := db.Preload("Owner").
 		Preload("ParentAccount").
-		Preload("Contacts").
 		Preload("BusinessUnits.HeadContact").
 		First(account, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
-	return mapToAccountDTO(account), nil
+	// people are found through their company links, not only the legacy pointer
+	if err := contactsOfAccount(db.Preload("Account"), account.ID).Find(&account.Contacts).Error; err != nil {
+		return nil, err
+	}
+	dto := mapToAccountDTO(account)
+	for i := range dto.Contacts {
+		dto.Contacts[i].AccountID, dto.Contacts[i].AccountName = account.ID.String(), account.Name
+	}
+	return dto, nil
 }
 
-func (s *service) ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ownerID string, page, pageSize int) ([]*AccountDTO, int64, error) {
+func (s *service) ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ownerID string, page, pageSize int, searchSensitive bool) ([]*AccountDTO, int64, error) {
 	var accounts []*models.Account
 	var total int64
 
 	query := db.Model(&models.Account{})
 
 	if search != "" {
-		searchPattern := "%" + search + "%"
-		query = query.Where("(name ILIKE ? OR legal_name ILIKE ? OR registration_number ILIKE ? OR email ILIKE ?)", searchPattern, searchPattern, searchPattern, searchPattern)
+		searchPattern := "%" + strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search) + "%"
+		if searchSensitive {
+			query = query.Where("(name ILIKE ? OR legal_name ILIKE ? OR registration_number ILIKE ? OR email ILIKE ?)", searchPattern, searchPattern, searchPattern, searchPattern)
+		} else {
+			// email is masked for this viewer, so it must not be searchable either
+			query = query.Where("(name ILIKE ? OR legal_name ILIKE ? OR registration_number ILIKE ?)", searchPattern, searchPattern, searchPattern)
+		}
 	}
 
 	if lifecycleStage != "" {
@@ -453,6 +474,7 @@ func (s *service) UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest
 	if req.Status != "" {
 		account.Status = req.Status
 	}
+	profiles.RecomputeAccount(account)
 
 	if err := db.Save(account).Error; err != nil {
 		return nil, err
@@ -463,8 +485,28 @@ func (s *service) UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest
 	return mapToAccountDTO(account), nil
 }
 
+// DeleteAccount removes the company only. People, their links, timeline and
+// documents are kept: the primary-company pointer of its people is cleared, and
+// the link rows stay as history.
 func (s *service) DeleteAccount(db *gorm.DB, id string) error {
-	return db.Delete(&models.Account{}, "id = ?", id).Error
+	uid, err := uuid.Parse(id)
+	if err != nil {
+		return fmt.Errorf("invalid account id: %w", err)
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.Contact{}).Where("account_id = ?", uid).UpdateColumn("account_id", nil).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&models.Account{}, "id = ?", uid).Error
+	})
+}
+
+// contactsOfAccount selects the people currently linked to a company, plus
+// anyone whose legacy primary pointer still names it.
+func contactsOfAccount(db *gorm.DB, accountID uuid.UUID) *gorm.DB {
+	return db.Model(&models.Contact{}).Where(
+		"(id IN (SELECT contact_id FROM person_company_links WHERE account_id = ? AND end_date IS NULL AND deleted_at IS NULL) OR account_id = ?)",
+		accountID, accountID)
 }
 
 func (s *service) CreateContact(db *gorm.DB, tenantID string, accountID string, req CreateContactRequest) (*ContactDTO, error) {
@@ -496,7 +538,7 @@ func (s *service) CreateContact(db *gorm.DB, tenantID string, accountID string, 
 
 	contact := &models.Contact{
 		TenantID:    tenantID,
-		AccountID:   accUID,
+		AccountID:   &accUID,
 		FirstName:   req.FirstName,
 		LastName:    req.LastName,
 		JobTitle:    req.JobTitle,
@@ -512,7 +554,15 @@ func (s *service) CreateContact(db *gorm.DB, tenantID string, accountID string, 
 		Status:      status,
 	}
 
-	if err := db.Create(contact).Error; err != nil {
+	profiles.RecomputeContact(contact)
+
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(contact).Error; err != nil {
+			return err
+		}
+		return profiles.EnsureLinkForContact(tx, tenantID, contact.ID, accUID, contact.JobTitle, contact.Department)
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -528,12 +578,17 @@ func (s *service) CreateContact(db *gorm.DB, tenantID string, accountID string, 
 func (s *service) ListContacts(db *gorm.DB, accountID string) ([]*ContactDTO, error) {
 	var contacts []*models.Contact
 	query := db.Model(&models.Contact{}).Preload("Account")
+	var account *models.Account
 	if accountID != "" {
 		accUID, err := uuid.Parse(accountID)
 		if err != nil {
 			return nil, fmt.Errorf("invalid account_id: %w", err)
 		}
-		query = query.Where("account_id = ?", accUID)
+		account = &models.Account{}
+		if err := db.First(account, "id = ?", accUID).Error; err != nil {
+			return nil, err
+		}
+		query = contactsOfAccount(db.Preload("Account"), accUID)
 	}
 
 	if err := query.Find(&contacts).Error; err != nil {
@@ -543,6 +598,10 @@ func (s *service) ListContacts(db *gorm.DB, accountID string) ([]*ContactDTO, er
 	results := make([]*ContactDTO, len(contacts))
 	for i, c := range contacts {
 		results[i] = mapToContactDTO(c)
+		if account != nil {
+			// a person may work at several companies: show the one being listed
+			results[i].AccountID, results[i].AccountName = account.ID.String(), account.Name
+		}
 	}
 	return results, nil
 }
@@ -576,13 +635,23 @@ func (s *service) UpdateContact(db *gorm.DB, id string, req CreateContactRequest
 	if req.Status != "" {
 		contact.Status = req.Status
 	}
+	profiles.RecomputeContact(contact)
 
-	if err := db.Save(contact).Error; err != nil {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Save(contact).Error; err != nil {
+			return err
+		}
+		if contact.AccountID != nil {
+			return profiles.EnsureLinkForContact(tx, contact.TenantID, contact.ID, *contact.AccountID, contact.JobTitle, contact.Department)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 
-	if req.IsPrimary {
-		db.Model(&models.Contact{}).Where("account_id = ? AND id != ?", contact.AccountID, contact.ID).Update("is_primary", false)
+	if req.IsPrimary && contact.AccountID != nil {
+		db.Model(&models.Contact{}).Where("account_id = ? AND id != ?", *contact.AccountID, contact.ID).Update("is_primary", false)
 	}
 
 	db.Preload("Account").First(contact, "id = ?", contact.ID)
@@ -615,7 +684,7 @@ func (s *service) CreateBusinessUnit(db *gorm.DB, tenantID string, accountID str
 			return nil, fmt.Errorf("invalid head_contact_id: %w", err)
 		}
 		var contact models.Contact
-		if err := db.First(&contact, "id = ? AND account_id = ?", uid, accUID).Error; err != nil {
+		if err := contactsOfAccount(db, accUID).First(&contact, "id = ?", uid).Error; err != nil {
 			return nil, fmt.Errorf("head contact not found or does not belong to this account: %w", err)
 		}
 		headContactID = &uid
@@ -678,7 +747,7 @@ func (s *service) UpdateBusinessUnit(db *gorm.DB, id string, req CreateBusinessU
 			return nil, fmt.Errorf("invalid head_contact_id: %w", err)
 		}
 		var contact models.Contact
-		if err := db.First(&contact, "id = ? AND account_id = ?", uid, bu.AccountID).Error; err != nil {
+		if err := contactsOfAccount(db, bu.AccountID).First(&contact, "id = ?", uid).Error; err != nil {
 			return nil, fmt.Errorf("head contact not found or does not belong to this account: %w", err)
 		}
 		headContactID = &uid

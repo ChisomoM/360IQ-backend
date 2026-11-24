@@ -11,7 +11,7 @@ import (
 type Service interface {
 	CreateAccount(db *gorm.DB, tenantID string, req CreateAccountRequest) (*AccountDTO, error)
 	GetAccount(db *gorm.DB, id string) (*AccountDTO, error)
-	ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ownerID string, page, pageSize int) ([]*AccountDTO, int64, error)
+	ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ownerID string, page, pageSize int, searchSensitive bool) ([]*AccountDTO, int64, error)
 	UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest) (*AccountDTO, error)
 	DeleteAccount(db *gorm.DB, id string) error
 

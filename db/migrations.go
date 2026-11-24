@@ -268,6 +268,11 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		&models.Account{},
 		&models.BusinessUnit{},
 		&models.Contact{},
+		&models.PersonCompanyLink{},
+		&models.ProfileFieldValue{},
+		&models.ProfileInteraction{},
+		&models.CompanyDocument{},
+		&models.ProfileMerge{},
 	); err != nil {
 		return fmt.Errorf("failed to create RBAC redesign and onboarding tables: %w", err)
 	}
@@ -326,6 +331,12 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		if err := executeSQLFile(db, migrationFile, logger); err != nil {
 			logger.Warnf("Failed to execute deferred SQL migration %s: %v", migrationFile, err)
 		}
+	}
+
+	// ProfileIQ permissions for tenants that existed before the feature. Needs
+	// role_permissions.tenant_id, which the migrations above have just ensured.
+	if err := EnsureProfilePermissionsAllTenants(db); err != nil {
+		logger.Warnf("Failed to ensure ProfileIQ permissions: %v", err)
 	}
 
 	logger.Info("Adding foreign key constraints and indexes...")

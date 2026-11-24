@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 
+	"backend/models"
+	"backend/modules/profiles"
 	"backend/pkg/response"
 
 	"github.com/labstack/echo/v4"
@@ -16,6 +18,51 @@ type handler struct {
 
 var _ Handler = (*handler)(nil)
 
+// Masking. Viewers without profiles.view_sensitive get phone, email, notes and
+// similar values masked in every response, and can never write a masked value back.
+
+func maskAccountDTO(d *AccountDTO) {
+	if d == nil {
+		return
+	}
+	d.Phone = profiles.MaskValue("phone", d.Phone)
+	d.Email = profiles.MaskValue("email", d.Email)
+	d.Notes = profiles.MaskValue("notes", d.Notes)
+	d.TaxNumber = profiles.MaskValue("tax_number", d.TaxNumber)
+	for i := range d.Contacts {
+		maskContactDTO(&d.Contacts[i])
+	}
+}
+
+func maskContactDTO(d *ContactDTO) {
+	if d == nil {
+		return
+	}
+	d.Email = profiles.MaskValue("email", d.Email)
+	d.Phone = profiles.MaskValue("phone", d.Phone)
+	d.Mobile = profiles.MaskValue("mobile", d.Mobile)
+	d.LinkedInURL = profiles.MaskValue("linkedin_url", d.LinkedInURL)
+	d.Notes = profiles.MaskValue("notes", d.Notes)
+}
+
+// keepIfMasked returns the stored value when the incoming one is a masked
+// placeholder, or (for a viewer who cannot see the field) empty.
+func keepIfMasked(incoming, stored string, masked bool) string {
+	if profiles.ContainsMask(incoming) || (masked && incoming == "") {
+		return stored
+	}
+	return incoming
+}
+
+func hasMask(vals ...string) bool {
+	for _, v := range vals {
+		if profiles.ContainsMask(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *handler) CreateAccount(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
@@ -25,9 +72,16 @@ func (h *handler) CreateAccount(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
+	if hasMask(req.Phone, req.Email, req.Notes, req.TaxNumber) {
+		return c.JSON(http.StatusBadRequest, response.Error("Masked values cannot be saved"))
+	}
+
 	dto, err := h.service.CreateAccount(dbConn, tenantID, req)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+	}
+	if !profiles.ViewerCanSeeSensitive(c) {
+		maskAccountDTO(dto)
 	}
 
 	return c.JSON(http.StatusCreated, response.SuccessWithMessage("Account created successfully", dto))
@@ -44,6 +98,9 @@ func (h *handler) GetAccount(c echo.Context) error {
 		}
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to get account"))
 	}
+	if !profiles.ViewerCanSeeSensitive(c) {
+		maskAccountDTO(dto)
+	}
 
 	return c.JSON(http.StatusOK, response.Success(dto))
 }
@@ -58,9 +115,15 @@ func (h *handler) ListAccounts(c echo.Context) error {
 	page, _ := strconv.Atoi(c.QueryParam("page"))
 	pageSize, _ := strconv.Atoi(c.QueryParam("page_size"))
 
-	dtos, total, err := h.service.ListAccounts(dbConn, search, lifecycleStage, industry, ownerID, page, pageSize)
+	sensitive := profiles.ViewerCanSeeSensitive(c)
+	dtos, total, err := h.service.ListAccounts(dbConn, search, lifecycleStage, industry, ownerID, page, pageSize, sensitive)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to list accounts"))
+	}
+	if !sensitive {
+		for _, d := range dtos {
+			maskAccountDTO(d)
+		}
 	}
 
 	return c.JSON(http.StatusOK, response.Success(map[string]interface{}{
@@ -80,12 +143,29 @@ func (h *handler) UpdateAccount(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
+	sensitive := profiles.ViewerCanSeeSensitive(c)
+	var stored models.Account
+	if err := dbConn.First(&stored, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return c.JSON(http.StatusNotFound, response.Error("Account not found"))
+		}
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update account"))
+	}
+	// masked values (or blanks a masked viewer cannot have meant) never overwrite stored ones
+	req.Phone = keepIfMasked(req.Phone, stored.Phone, !sensitive)
+	req.Email = keepIfMasked(req.Email, stored.Email, !sensitive)
+	req.Notes = keepIfMasked(req.Notes, stored.Notes, !sensitive)
+	req.TaxNumber = keepIfMasked(req.TaxNumber, stored.TaxNumber, !sensitive)
+
 	dto, err := h.service.UpdateAccount(dbConn, id, req)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return c.JSON(http.StatusNotFound, response.Error("Account not found"))
 		}
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+	}
+	if !sensitive {
+		maskAccountDTO(dto)
 	}
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Account updated successfully", dto))
@@ -99,7 +179,7 @@ func (h *handler) DeleteAccount(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to delete account"))
 	}
 
-	return c.JSON(http.StatusNoContent, response.Success(nil))
+	return c.NoContent(http.StatusNoContent)
 }
 
 func (h *handler) CreateContact(c echo.Context) error {
@@ -112,9 +192,16 @@ func (h *handler) CreateContact(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
+	if hasMask(req.Email, req.Phone, req.Mobile, req.LinkedInURL, req.Notes) {
+		return c.JSON(http.StatusBadRequest, response.Error("Masked values cannot be saved"))
+	}
+
 	dto, err := h.service.CreateContact(dbConn, tenantID, accountID, req)
 	if err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+	}
+	if !profiles.ViewerCanSeeSensitive(c) {
+		maskContactDTO(dto)
 	}
 
 	return c.JSON(http.StatusCreated, response.SuccessWithMessage("Contact added successfully", dto))
@@ -127,6 +214,11 @@ func (h *handler) ListContacts(c echo.Context) error {
 	dtos, err := h.service.ListContacts(dbConn, accountID)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to list contacts"))
+	}
+	if !profiles.ViewerCanSeeSensitive(c) {
+		for _, d := range dtos {
+			maskContactDTO(d)
+		}
 	}
 
 	return c.JSON(http.StatusOK, response.Success(dtos))
@@ -141,12 +233,29 @@ func (h *handler) UpdateContact(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
+	sensitive := profiles.ViewerCanSeeSensitive(c)
+	var stored models.Contact
+	if err := dbConn.First(&stored, "id = ?", id).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return c.JSON(http.StatusNotFound, response.Error("Contact not found"))
+		}
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to update contact"))
+	}
+	req.Email = keepIfMasked(req.Email, stored.Email, !sensitive)
+	req.Phone = keepIfMasked(req.Phone, stored.Phone, !sensitive)
+	req.Mobile = keepIfMasked(req.Mobile, stored.Mobile, !sensitive)
+	req.LinkedInURL = keepIfMasked(req.LinkedInURL, stored.LinkedInURL, !sensitive)
+	req.Notes = keepIfMasked(req.Notes, stored.Notes, !sensitive)
+
 	dto, err := h.service.UpdateContact(dbConn, id, req)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return c.JSON(http.StatusNotFound, response.Error("Contact not found"))
 		}
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+	}
+	if !sensitive {
+		maskContactDTO(dto)
 	}
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Contact updated successfully", dto))
@@ -160,7 +269,7 @@ func (h *handler) DeleteContact(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to delete contact"))
 	}
 
-	return c.JSON(http.StatusNoContent, response.Success(nil))
+	return c.NoContent(http.StatusNoContent)
 }
 
 func (h *handler) CreateBusinessUnit(c echo.Context) error {
@@ -221,5 +330,5 @@ func (h *handler) DeleteBusinessUnit(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to delete business unit"))
 	}
 
-	return c.JSON(http.StatusNoContent, response.Success(nil))
+	return c.NoContent(http.StatusNoContent)
 }

@@ -272,6 +272,12 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 
 	logger.Info("Assigned permissions to system roles")
 
+	// ProfileIQ permissions are added after the role assignment above, which
+	// replaces role grants wholesale.
+	if err := EnsureProfilePermissions(db, tenantID); err != nil {
+		return err
+	}
+
 	if createDefaultAdmin {
 		// Create or update default super admin user
 		var superAdminUser models.User

@@ -1,0 +1,116 @@
+// Package testdb gives tests an isolated PostgreSQL schema.
+//
+// Tests read the connection string from TEST_DATABASE_URL and are skipped when
+// it is unset. Point it at a throwaway server, never at a real database: every
+// call creates a schema named t_<random> and drops it when the test ends.
+package testdb
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"testing"
+
+	"backend/models"
+
+	"github.com/google/uuid"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
+)
+
+// URL returns TEST_DATABASE_URL or skips the test.
+func URL(t *testing.T) string {
+	t.Helper()
+	u := os.Getenv("TEST_DATABASE_URL")
+	if u == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping database test")
+	}
+	return u
+}
+
+// Open returns a connection whose search_path is a fresh empty schema.
+func Open(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := URL(t)
+	root, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	schema := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if err := root.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("connect to schema: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(40)
+	t.Cleanup(func() {
+		sqlDB.Close()
+		root.Exec("DROP SCHEMA " + schema + " CASCADE")
+		if r, err := root.DB(); err == nil {
+			r.Close()
+		}
+	})
+	return db
+}
+
+// New returns a schema with the tables ProfileIQ depends on (users, roles,
+// permissions, documents, audit log) and the pre-existing account tables.
+// Call profiles.Migrate on it to add the ProfileIQ tables.
+func New(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := NewBase(t)
+	mustMigrate(t, db, &models.Account{}, &models.BusinessUnit{}, &models.Contact{})
+	return db
+}
+
+// NewBase is New without the account tables, for tests that create the old
+// account/contact schema by hand.
+func NewBase(t *testing.T) *gorm.DB {
+	t.Helper()
+	db := Open(t)
+	mustMigrate(t, db, &models.Role{}, &models.Permission{})
+	mustMigrate(t, db, &models.Department{})
+	mustMigrate(t, db, &models.User{})
+	mustMigrate(t, db, &models.UserPermissionOverride{}, &models.UserDepartment{})
+	mustMigrate(t, db, &models.Document{}, &models.DocumentDepartment{}, &models.AuditLog{})
+	// production adds tenant_id to the join table with a migration
+	if err := db.Exec("ALTER TABLE role_permissions ADD COLUMN IF NOT EXISTS tenant_id text").Error; err != nil {
+		t.Fatalf("role_permissions.tenant_id: %v", err)
+	}
+	return db
+}
+
+func mustMigrate(t *testing.T, db *gorm.DB, dst ...interface{}) {
+	t.Helper()
+	if err := db.AutoMigrate(dst...); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+}
+
+// User inserts a user in the tenant with the given role slug.
+func User(t *testing.T, db *gorm.DB, tenantID, roleSlug string) models.User {
+	t.Helper()
+	var role models.Role
+	if err := db.Where("tenant_id = ? AND slug = ?", tenantID, roleSlug).First(&role).Error; err != nil {
+		role = models.Role{TenantID: tenantID, Slug: roleSlug, Name: roleSlug, IsSystem: true}
+		if err := db.Create(&role).Error; err != nil {
+			t.Fatalf("create role: %v", err)
+		}
+	}
+	u := models.User{
+		TenantID: tenantID, Email: fmt.Sprintf("%s-%s@example.com", roleSlug, uuid.NewString()[:8]), PasswordHash: "x",
+		RoleSlug: roleSlug, FirstName: "Test", LastName: strings.Title(roleSlug), IsActive: true,
+	}
+	if err := db.Create(&u).Error; err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	return u
+}
