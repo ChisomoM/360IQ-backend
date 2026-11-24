@@ -17,6 +17,7 @@ import (
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
 	"backend/modules/onboarding"
+	"backend/modules/profiles"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
 	"backend/modules/workflows"
@@ -77,6 +78,7 @@ func (r *Router) Setup(
 	chatHandler chat.Handler,
 	calendarOAuthHandler calendar.Handler,
 	accountHandler accounts.Handler,
+	profilesHandler *profiles.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -166,6 +168,7 @@ func (r *Router) Setup(
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 	r.setupChatRoutes(api, chatHandler)
 	r.setupAccountRoutes(api, accountHandler)
+	r.setupProfileRoutes(api, profilesHandler)
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

@@ -13,6 +13,7 @@ import (
 	"backend/global"
 	"backend/handlers"
 	"backend/modules/accounts"
+	"backend/modules/profiles"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -124,6 +125,7 @@ func main() {
 
 	accountService := accounts.NewService(app)
 	accountHandler := accounts.NewHandler(accountService)
+	profilesHandler := profiles.NewHandler()
 
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
@@ -215,10 +217,21 @@ func main() {
 		sugar.Fatalf("Failed to run migrations: %v", err)
 	}
 
+	// ProfileIQ: schema tweaks, matching columns and the person-company link backfill.
+	if err := profiles.Migrate(migrationDB, sugar); err != nil {
+		sugar.Fatalf("Failed to run ProfileIQ migrations: %v", err)
+	}
+
 	// Run seeding (In development and staging)
 	if cfg.Env == "development" || cfg.Env == "staging" {
 		if err := db.Seed(migrationDB, cfg, sugar); err != nil {
 			sugar.Warnf("Failed to run seeding: %v", err)
+		}
+		// Demo companies and people for the default tenant (see modules/profiles/seed_demo.go)
+		if cfg.DefaultTenantID != "" {
+			if err := profiles.SeedDemo(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
+				sugar.Warnf("Failed to seed ProfileIQ demo data: %v", err)
+			}
 		}
 	}
 
@@ -257,6 +270,7 @@ func main() {
 		chatModuleHandler,
 		calendarModuleHandler,
 		accountHandler,
+		profilesHandler,
 	)
 
 	// Graceful shutdown
