@@ -16,7 +16,6 @@ func (r *Router) setupOnboardingRoutes(
 	{
 		public.GET("/preview", onboardingHandler.PreviewInvitation)
 		public.POST("/claim", onboardingHandler.ClaimInvitation)
-		public.GET("/latest-debug", onboardingHandler.LatestDebug)
 	}
 
 	// 2. Self-service onboarding endpoints (requires JWT + Tenant resolved, but bypasses OnboardingGate)

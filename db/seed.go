@@ -50,6 +50,12 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 		// Don't fail completely if RBAC seed fails
 	}
 
+	// The default tenant never goes through the review pipeline, so give it an
+	// onboarding record or the OnboardingGate would block it.
+	if err := backfillActiveOnboarding(db, tenantID); err != nil {
+		logger.Warnf("Failed to activate default tenant onboarding: %v", err)
+	}
+
 	// Seed Dashboard Cards
 	if err := SeedDashboardCards(db, tenantID, logger); err != nil {
 		logger.Warnf("Failed to seed dashboard cards: %v", err)

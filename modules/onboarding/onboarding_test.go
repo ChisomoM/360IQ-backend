@@ -316,7 +316,6 @@ func TestClaimInvitationHandler(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	var dummyDB *gorm.DB
-	c.Set("db", dummyDB)
 
 	mockSvc := &mockService{
 		ClaimInvitationFunc: func(db *gorm.DB, req ClaimInvitationRequest) error {
@@ -327,7 +326,7 @@ func TestClaimInvitationHandler(t *testing.T) {
 		},
 	}
 
-	h := NewHandler(mockSvc)
+	h := &handler{service: mockSvc, rootDB: func() *gorm.DB { return dummyDB }}
 	if err := h.ClaimInvitation(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
@@ -338,9 +337,5 @@ func TestClaimInvitationHandler(t *testing.T) {
 }
 
 func (m *mockService) InitiateOnboarding(db *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
-	return nil, nil
-}
-
-func (m *mockService) LatestDebug(db *gorm.DB) (*InvitationPreviewResponse, error) {
 	return nil, nil
 }

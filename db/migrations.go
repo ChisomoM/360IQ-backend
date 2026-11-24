@@ -250,6 +250,10 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 
 	// Stage 3: RBAC Redesign - Add new tables for permission overrides and maker-checker workflow
 	// Now tables like user_departments can reference their FK tables safely
+	if err := migrateOnboardingRequests(db, logger); err != nil {
+		return fmt.Errorf("failed to migrate onboarding requests: %w", err)
+	}
+
 	if err := db.AutoMigrate(
 		&models.UserPermissionOverride{},
 		&models.UserDepartment{},

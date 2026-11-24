@@ -1,7 +1,6 @@
 package onboarding
 
 import (
-	"backend/db"
 	"backend/pkg/response"
 	"io"
 	"net/http"
@@ -14,6 +13,8 @@ import (
 
 type handler struct {
 	service Service
+	// rootDB returns the unscoped connection used by public routes.
+	rootDB func() *gorm.DB
 }
 
 // Compile-time interface check
@@ -275,7 +276,7 @@ func (h *handler) AdminDownloadDocument(c echo.Context) error {
 // PreviewInvitation runs on a public route: no JWT or TenantMiddleware, so the
 // context has no scoped "db". The invitation token itself scopes the lookup.
 func (h *handler) PreviewInvitation(c echo.Context) error {
-	dbConn := db.GetDB()
+	dbConn := h.rootDB()
 	token := c.QueryParam("token")
 
 	dto, err := h.service.PreviewInvitation(dbConn, token)
@@ -289,7 +290,7 @@ func (h *handler) PreviewInvitation(c echo.Context) error {
 // ClaimInvitation runs on a public route: no JWT or TenantMiddleware, so the
 // context has no scoped "db". The invitation token itself scopes the claim.
 func (h *handler) ClaimInvitation(c echo.Context) error {
-	dbConn := db.GetDB()
+	dbConn := h.rootDB()
 
 	var req ClaimInvitationRequest
 	if err := c.Bind(&req); err != nil {
@@ -302,15 +303,4 @@ func (h *handler) ClaimInvitation(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Account claimed and configured successfully", nil))
-}
-
-func (h *handler) LatestDebug(c echo.Context) error {
-	dbConn := db.GetDB()
-
-	dto, err := h.service.LatestDebug(dbConn)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
-	}
-
-	return c.JSON(http.StatusOK, response.Success(dto))
 }
