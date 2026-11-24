@@ -41,8 +41,10 @@ func replaceRolePermissions(db *gorm.DB, role models.Role, perms []models.Permis
 }
 
 // SeedRBACRedesign seeds the new RBAC system (3 system roles + 28 permissions)
-// This is idempotent and safe to call multiple times
-func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *zap.SugaredLogger) error {
+// This is idempotent and safe to call multiple times.
+// createDefaultAdmin controls whether the configured SEED_ADMIN_EMAIL default
+// account is created — only the default tenant should ever get it.
+func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *zap.SugaredLogger, createDefaultAdmin bool) error {
 	logger.Info("Seeding RBAC redesign...")
 
 	// Define 28 granular permissions in Resource.Action format
@@ -270,37 +272,39 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 
 	logger.Info("Assigned permissions to system roles")
 
-	// Create or update default super admin user
-	var superAdminUser models.User
-	err := db.Where("email = ? AND tenant_id = ?", cfg.SeedAdminEmail, tenantID).First(&superAdminUser).Error
-	if err != nil {
-		if gorm.ErrRecordNotFound == err {
-			// Create new super admin
-			hash, _ := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), 12)
-			superAdminUser = models.User{
-				TenantID:     tenantID,
-				Email:        cfg.SeedAdminEmail,
-				PasswordHash: string(hash),
-				RoleSlug:     "super_admin",
-				IsActive:     true,
-				IsVerified:   true,
-				FirstName:    "System",
-				LastName:     "Administrator",
-			}
-			if err := db.Create(&superAdminUser).Error; err != nil {
-				logger.Errorf("Failed to seed super admin user: %v", err)
+	if createDefaultAdmin {
+		// Create or update default super admin user
+		var superAdminUser models.User
+		err := db.Where("email = ? AND tenant_id = ?", cfg.SeedAdminEmail, tenantID).First(&superAdminUser).Error
+		if err != nil {
+			if gorm.ErrRecordNotFound == err {
+				// Create new super admin
+				hash, _ := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), 12)
+				superAdminUser = models.User{
+					TenantID:     tenantID,
+					Email:        cfg.SeedAdminEmail,
+					PasswordHash: string(hash),
+					RoleSlug:     "super_admin",
+					IsActive:     true,
+					IsVerified:   true,
+					FirstName:    "System",
+					LastName:     "Administrator",
+				}
+				if err := db.Create(&superAdminUser).Error; err != nil {
+					logger.Errorf("Failed to seed super admin user: %v", err)
+					return err
+				}
+				logger.Infof("Created default super admin user: %s", cfg.SeedAdminEmail)
+			} else {
 				return err
 			}
-			logger.Infof("Created default super admin user: %s", cfg.SeedAdminEmail)
 		} else {
-			return err
+			// Update existing user to super_admin role
+			if err := db.Model(&superAdminUser).Update("role_slug", "super_admin").Error; err != nil {
+				return err
+			}
+			logger.Info("Updated existing admin user to super_admin role")
 		}
-	} else {
-		// Update existing user to super_admin role
-		if err := db.Model(&superAdminUser).Update("role_slug", "super_admin").Error; err != nil {
-			return err
-		}
-		logger.Info("Updated existing admin user to super_admin role")
 	}
 
 	logger.Info("RBAC redesign seeding completed successfully")

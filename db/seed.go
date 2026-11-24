@@ -43,8 +43,9 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 		return err
 	}
 
-	// Seed RBAC redesign (3 system roles + 28 permissions)
-	if err := SeedRBACRedesign(db, tenantID, cfg, logger); err != nil {
+	// Seed RBAC redesign (3 system roles + 28 permissions).
+	// The default tenant is the only one that gets the demo admin account.
+	if err := SeedRBACRedesign(db, tenantID, cfg, logger, true); err != nil {
 		logger.Warnf("Failed to seed RBAC redesign: %v", err)
 		// Don't fail completely if RBAC seed fails
 	}

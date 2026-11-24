@@ -3,6 +3,7 @@ package routes
 import (
 	"backend/handlers"
 	internalMiddleware "backend/middleware"
+	"backend/modules/accounts"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -15,6 +16,7 @@ import (
 	"backend/modules/documents"
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
+	"backend/modules/onboarding"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
 	"backend/modules/workflows"
@@ -50,6 +52,7 @@ func NewRouter(e *echo.Echo, cfg *config.Config, logger *zap.SugaredLogger) *Rou
 
 func (r *Router) Setup(
 	authHandler auth.Handler,
+	onboardingHandler onboarding.Handler,
 	userHandler *handlers.UserHandler,
 	documentHandler documents.Handler,
 	roleHandler *handlers.RoleHandler,
@@ -73,6 +76,7 @@ func (r *Router) Setup(
 	// AI Chat & Calendar Handlers
 	chatHandler chat.Handler,
 	calendarOAuthHandler calendar.Handler,
+	accountHandler accounts.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -138,6 +142,7 @@ func (r *Router) Setup(
 	api := r.Echo.Group("/api/v1")
 	api.Use(internalMiddleware.JWTMiddleware(r.Config))
 	api.Use(internalMiddleware.TenantMiddleware(r.Logger))
+	api.Use(internalMiddleware.OnboardingGate())
 	// Re-enabled (was disabled because the original implementation placed its
 	// `defer recover()` after next(c), so handler panics — notably during
 	// multipart uploads — propagated past it. Task 1.3.6 moved the defer to
@@ -145,6 +150,7 @@ func (r *Router) Setup(
 	// stripped tenant scope from the audit write itself.
 	api.Use(internalMiddleware.AuditMiddleware(r.Logger))
 
+	r.setupOnboardingRoutes(api, onboardingHandler)
 	r.setupUserRoutes(api, userHandler, authHandler, documentHandler)
 	// Applications
 	r.setupRoleRoutes(api, roleHandler)
@@ -159,6 +165,7 @@ func (r *Router) Setup(
 	r.setupSignatureRoutes(api, signatureHandler)
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 	r.setupChatRoutes(api, chatHandler)
+	r.setupAccountRoutes(api, accountHandler)
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

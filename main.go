@@ -12,6 +12,7 @@ import (
 	"backend/external/clients"
 	"backend/global"
 	"backend/handlers"
+	"backend/modules/accounts"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -24,6 +25,7 @@ import (
 	"backend/modules/documents"
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
+	"backend/modules/onboarding"
 	"backend/modules/rbac"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
@@ -120,10 +122,15 @@ func main() {
 	// Phase 2: Analytics module (modular pattern — service receives app, not individual services)
 	analyticsHandler := analytics.NewHandler(analytics.NewService(app))
 
+	accountService := accounts.NewService(app)
+	accountHandler := accounts.NewHandler(accountService)
+
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
 	// PermissionChecker for future middleware integration.
 	authModuleHandler := auth.NewHandler(auth.NewService(app))
+	onboardingService := onboarding.NewService(app)
+	onboardingHandler := onboarding.NewHandler(onboardingService)
 	_ = users.NewHandler(users.NewService(app)) // ready for route migration
 	_ = rbac.NewService(app)                    // PermissionChecker available for middleware
 
@@ -225,6 +232,7 @@ func main() {
 	router := routes.NewRouter(e, cfg, sugar)
 	router.Setup(
 		authModuleHandler,
+		onboardingHandler,
 		userHandler,
 		documentModuleHandler,
 		roleHandler,
@@ -248,6 +256,7 @@ func main() {
 		// AI Chat & Calendar Handlers
 		chatModuleHandler,
 		calendarModuleHandler,
+		accountHandler,
 	)
 
 	// Graceful shutdown
