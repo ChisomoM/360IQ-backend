@@ -277,6 +277,9 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 	if err := EnsureProfilePermissions(db, tenantID); err != nil {
 		return err
 	}
+	if err := EnsureCapturePermissions(db, tenantID); err != nil {
+		return err
+	}
 
 	if createDefaultAdmin {
 		// Create or update default super admin user

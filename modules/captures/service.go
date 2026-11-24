@@ -1,0 +1,504 @@
+package captures
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"backend/external/clients"
+	"backend/models"
+	"backend/modules/profiles"
+
+	"github.com/google/uuid"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+// AI is what the service needs from the model provider: text completion and
+// media reading. Production wires clients.CaptureAI; tests wire a fake.
+type AI interface {
+	clients.TextCompleter
+	clients.MediaGenerator
+}
+
+// Defaults.
+const (
+	// RetainFailedAudioFor is how long a voice recording may stay when its
+	// transcription failed, so the user can retry. After this the sweeper
+	// (PurgeDueMedia) deletes it whatever the state of the capture.
+	RetainFailedAudioFor = 24 * time.Hour
+	processTimeout       = 150 * time.Second
+	staleProcessing      = 6 * time.Minute
+	maxAttempts          = 5
+)
+
+// Service holds the dependencies of CaptureIQ. AI may be nil when no provider is
+// configured; captures are then preserved and finished by hand.
+type Service struct {
+	AI                AI
+	Blobs             BlobStore
+	Now               func() time.Time
+	RetainFailedAudio time.Duration
+	ProcessTimeout    time.Duration
+}
+
+// NewService returns a service. ai and blobs may be nil.
+func NewService(ai AI, blobs BlobStore) *Service {
+	return &Service{AI: ai, Blobs: blobs, Now: func() time.Time { return time.Now().UTC() }, RetainFailedAudio: RetainFailedAudioFor, ProcessTimeout: processTimeout}
+}
+
+func clean(db *gorm.DB) *gorm.DB { return db.Session(&gorm.Session{NewDB: true}) }
+
+// audit writes an audit row that names fields and identifiers but never values.
+func audit(tx *gorm.DB, actor profiles.Actor, action string, id uuid.UUID, details map[string]interface{}) error {
+	b, _ := json.Marshal(details)
+	return clean(tx).Create(&models.AuditLog{
+		TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
+		UserID:          actor.UserID, Action: action, Resource: "captures", ResourceID: id.String(), Details: string(b),
+	}).Error
+}
+
+var clientKeyRe = regexp.MustCompile(`^[A-Za-z0-9._-]{8,64}$`)
+
+// CreateInput is a new AI capture (card, voice or note).
+type CreateInput struct {
+	Method       string
+	ClientKey    string // makes the call idempotent; the web app sends one per attempt
+	EventName    string
+	Text         string // NOTE
+	Dictated     bool   // NOTE typed by voice dictation in the browser
+	Data         []byte // CARD, VOICE
+	DeclaredMIME string
+	TZOffset     int
+}
+
+func cleanEvent(s string) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if profiles.ContainsMask(s) {
+		return ""
+	}
+	if utf8.RuneCountInString(s) > 120 {
+		s = string([]rune(s)[:120])
+	}
+	return s
+}
+
+// Create stores a new AI capture in status PROCESSING and, for files, keeps the
+// file. It does not call the AI. It returns existing=true when this client key was
+// already used by this user (a double tap or a retried request), in which case
+// the earlier capture is returned unchanged.
+func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (c *models.Capture, existing bool, err error) {
+	if in.ClientKey != "" && !clientKeyRe.MatchString(in.ClientKey) {
+		return nil, false, invalid("invalid client key")
+	}
+	row := models.Capture{
+		TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
+		CreatedBy:       actor.UserID, ClientKey: in.ClientKey, Method: in.Method, Status: StatusProcessing,
+		EventName: cleanEvent(in.EventName), Dictated: in.Dictated, AIStatus: AINone,
+		TZOffset: clampTZ(in.TZOffset),
+	}
+	row.ID = uuid.New()
+	var mime string
+	switch in.Method {
+	case MethodNote:
+		text := strings.TrimSpace(in.Text)
+		if text == "" {
+			return nil, false, invalid("write or dictate something first")
+		}
+		if utf8.RuneCountInString(text) > maxNoteRunes {
+			return nil, false, invalid("the note is too long (limit %d characters)", maxNoteRunes)
+		}
+		row.RawText = text
+	case MethodCard, MethodVoice:
+		if s.Blobs == nil {
+			return nil, false, ErrUnavailable
+		}
+		kind, m, verr := ValidateMedia(in.Method, in.DeclaredMIME, in.Data)
+		if verr != nil {
+			return nil, false, verr
+		}
+		mime = m
+		row.MediaKind, row.MediaMIME, row.MediaSize = kind, m, int64(len(in.Data))
+		row.MediaKey = blobKey(actor.TenantID, row.ID.String(), m)
+		if kind == MediaAudio {
+			due := s.Now().Add(s.RetainFailedAudio)
+			row.MediaDeleteAfter = &due
+		}
+	default:
+		return nil, false, invalid("unknown capture method")
+	}
+
+	err = clean(db).Transaction(func(tx *gorm.DB) error {
+		if in.ClientKey != "" {
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", actor.TenantID, "capture:"+actor.UserID.String()+":"+in.ClientKey).Error; err != nil {
+				return err
+			}
+			var prev models.Capture
+			if err := clean(tx).Where("tenant_id = ? AND created_by = ? AND client_key = ?", actor.TenantID, actor.UserID, in.ClientKey).First(&prev).Error; err == nil {
+				c, existing = &prev, true
+				return nil
+			}
+		}
+		if err := clean(tx).Create(&row).Error; err != nil {
+			return err
+		}
+		c = &row
+		return audit(tx, actor, "CAPTURE_CREATE", row.ID, map[string]interface{}{"method": row.Method, "has_event": row.EventName != ""})
+	})
+	if err != nil || existing {
+		return c, existing, err
+	}
+	if mime != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if perr := s.Blobs.Put(ctx, row.MediaKey, mime, in.Data); perr != nil {
+			// nothing was stored: remove the empty capture so the client can retry cleanly
+			clean(db).Unscoped().Where("id = ?", row.ID).Delete(&models.Capture{})
+			return nil, false, ErrUnavailable
+		}
+	}
+	return c, false, nil
+}
+
+func clampTZ(m int) int {
+	if m < -14*60 || m > 14*60 {
+		return 0
+	}
+	return m
+}
+
+// Submit creates a capture and runs the AI on it before returning.
+func (s *Service) Submit(db *gorm.DB, actor profiles.Actor, in CreateInput) (*models.Capture, error) {
+	c, existing, err := s.Create(db, actor, in)
+	if err != nil {
+		return nil, err
+	}
+	if !existing {
+		s.process(db, c)
+		return s.load(db, actor.TenantID, c.ID)
+	}
+	return c, nil
+}
+
+func (s *Service) load(db *gorm.DB, tenant string, id uuid.UUID) (*models.Capture, error) {
+	var c models.Capture
+	if err := clean(db).Where("tenant_id = ? AND id = ?", tenant, id).First(&c).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	return &c, nil
+}
+
+// Retry runs the AI again on a capture whose AI step failed.
+func (s *Service) Retry(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.Capture, error) {
+	s.reapStale(db, actor.TenantID)
+	c, err := s.load(db, actor.TenantID, id)
+	if err != nil {
+		return nil, err
+	}
+	if c.AIAttempts >= maxAttempts {
+		return nil, conflict("this capture has been retried too many times; finish it by hand")
+	}
+	res := clean(db).Model(&models.Capture{}).Where("tenant_id = ? AND id = ? AND status = ?", actor.TenantID, id, StatusAIFailed).
+		Updates(map[string]interface{}{"status": StatusProcessing, "updated_at": s.Now()})
+	if res.Error != nil {
+		return nil, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return nil, conflict("this capture is not waiting for a retry")
+	}
+	if err := audit(db, actor, "CAPTURE_RETRY", id, map[string]interface{}{"attempt": c.AIAttempts + 1}); err != nil {
+		return nil, err
+	}
+	c.Status = StatusProcessing
+	s.process(db, c)
+	return s.load(db, actor.TenantID, id)
+}
+
+// reapStale marks captures whose processing was interrupted (a restart) as failed so they can be retried.
+func (s *Service) reapStale(db *gorm.DB, tenant string) {
+	clean(db).Model(&models.Capture{}).
+		Where("tenant_id = ? AND status = ? AND updated_at < ?", tenant, StatusProcessing, s.Now().Add(-staleProcessing)).
+		Updates(map[string]interface{}{"status": StatusAIFailed, "ai_status": AIFailed, "ai_error": "interrupted"})
+}
+
+// process runs the AI steps and stores the outcome. It never returns an error:
+// every failure leaves the capture AI_FAILED with the raw material intact.
+func (s *Service) process(db *gorm.DB, c *models.Capture) {
+	ctx, cancel := context.WithTimeout(context.Background(), s.ProcessTimeout)
+	defer cancel()
+	clean(db).Model(&models.Capture{}).Where("id = ?", c.ID).UpdateColumn("ai_attempts", gorm.Expr("ai_attempts + 1"))
+
+	fail := func(code, aiStatus string) {
+		clean(db).Model(&models.Capture{}).Where("id = ?", c.ID).Updates(map[string]interface{}{
+			"status": StatusAIFailed, "ai_status": aiStatus, "ai_error": code, "updated_at": s.Now(),
+		})
+	}
+	if s.AI == nil {
+		fail("not_configured", AIUnavailable)
+		return
+	}
+
+	var ext *Extraction
+	var err error
+	switch c.Method {
+	case MethodCard:
+		ext, err = s.readCard(ctx, c)
+	case MethodVoice:
+		ext, err = s.readVoice(ctx, db, c)
+	case MethodNote:
+		var raw string
+		raw, err = s.AI.Complete(ctx, textPrompt(MethodNote, c.RawText))
+		if err == nil {
+			ext, err = ParseExtraction(raw, MethodNote, 0)
+		}
+	default:
+		err = ErrInvalidOutput
+	}
+	if err != nil {
+		fail(classify(err), AIFailed)
+		return
+	}
+	b, _ := json.Marshal(ext)
+	clean(db).Model(&models.Capture{}).Where("id = ?", c.ID).Updates(map[string]interface{}{
+		"status": StatusNeedsReview, "ai_status": AIOK, "ai_error": "", "extraction": string(b), "updated_at": s.Now(),
+	})
+}
+
+func classify(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, ErrInvalidOutput):
+		return "invalid_output"
+	case errors.Is(err, ErrNoSpeech):
+		return "no_speech"
+	case errors.Is(err, clients.ErrMediaUnsupported):
+		return "unsupported_media"
+	case errors.Is(err, ErrBlobMissing):
+		return "media_missing"
+	}
+	return "provider_error"
+}
+
+func (s *Service) readCard(ctx context.Context, c *models.Capture) (*Extraction, error) {
+	data, err := s.Blobs.Get(ctx, c.MediaKey)
+	if err != nil {
+		return nil, ErrBlobMissing
+	}
+	raw, err := s.AI.GenerateFromMedia(ctx, clients.MediaRequest{MIME: c.MediaMIME, Data: data, Prompt: cardPrompt()})
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtraction(raw, MethodCard, 0)
+}
+
+// readVoice transcribes (unless a transcript already exists from an earlier
+// attempt), stores the transcript, deletes the audio, then extracts fields from
+// the transcript. The audio is gone before extraction starts, so a failure in
+// extraction never leaves it behind.
+func (s *Service) readVoice(ctx context.Context, db *gorm.DB, c *models.Capture) (*Extraction, error) {
+	var segs []Segment
+	if c.RawText != "" && c.Segments != "" {
+		_ = json.Unmarshal([]byte(c.Segments), &segs)
+	}
+	if len(segs) == 0 {
+		data, err := s.Blobs.Get(ctx, c.MediaKey)
+		if err != nil {
+			return nil, ErrBlobMissing
+		}
+		raw, err := s.AI.GenerateFromMedia(ctx, clients.MediaRequest{MIME: c.MediaMIME, Data: data, Prompt: transcribePrompt()})
+		if err != nil {
+			return nil, err
+		}
+		if segs, err = ParseTranscript(raw); err != nil {
+			return nil, err
+		}
+		sb, _ := json.Marshal(segs)
+		if err := clean(db).Model(&models.Capture{}).Where("id = ?", c.ID).
+			Updates(map[string]interface{}{"raw_text": transcriptLines(segs), "segments": string(sb)}).Error; err != nil {
+			return nil, err
+		}
+	}
+	_ = s.removeMedia(ctx, db, c.ID) // best effort here; the sweeper retries any failure
+	raw, err := s.AI.Complete(ctx, textPrompt(MethodVoice, transcriptLines(segs)))
+	if err != nil {
+		return nil, err
+	}
+	return ParseExtraction(raw, MethodVoice, maxStart(segs))
+}
+
+// removeMedia deletes a capture's file and verifies it is gone before recording
+// the deletion. If the delete or the check fails, the capture keeps its key and
+// is scheduled for the sweeper (PurgeDueMedia) to try again.
+func (s *Service) removeMedia(ctx context.Context, db *gorm.DB, id uuid.UUID) error {
+	var c models.Capture
+	if err := clean(db).Where("id = ?", id).First(&c).Error; err != nil {
+		return err
+	}
+	if c.MediaKey == "" || c.MediaDeletedAt != nil {
+		return nil
+	}
+	if s.Blobs == nil {
+		return ErrUnavailable
+	}
+	derr := s.Blobs.Delete(ctx, c.MediaKey)
+	exists, cerr := s.Blobs.Exists(ctx, c.MediaKey)
+	if derr == nil && cerr == nil && !exists {
+		now := s.Now()
+		return clean(db).Model(&models.Capture{}).Where("id = ?", id).Updates(map[string]interface{}{
+			"media_key": "", "media_deleted_at": now, "media_delete_after": nil,
+		}).Error
+	}
+	retry := s.Now().Add(time.Duration(c.MediaDeleteAttempts+1) * 5 * time.Minute)
+	clean(db).Model(&models.Capture{}).Where("id = ?", id).Updates(map[string]interface{}{
+		"media_delete_attempts": gorm.Expr("media_delete_attempts + 1"), "media_delete_after": retry,
+	})
+	if derr != nil {
+		return derr
+	}
+	if cerr != nil {
+		return cerr
+	}
+	return errors.New("file still present after delete")
+}
+
+// PurgeDueMedia deletes files whose retention has run out. Voice recordings are
+// scheduled when they are stored (RetainFailedAudioFor) and cleared as soon as
+// their transcription succeeds, the capture is confirmed or rejected, so a
+// recording kept after a failed transcription is removed by this sweep at the
+// latest 24 hours after capture. A failed deletion is retried with backoff.
+// It works across tenants; run it from a timer.
+func (s *Service) PurgeDueMedia(db *gorm.DB) (removed, failed int) {
+	var due []models.Capture
+	clean(db).Where("media_key <> '' AND media_deleted_at IS NULL AND media_delete_after IS NOT NULL AND media_delete_after <= ?", s.Now()).
+		Order("media_delete_after").Limit(200).Find(&due)
+	for _, c := range due {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if err := s.removeMedia(ctx, db, c.ID); err != nil {
+			failed++
+		} else {
+			removed++
+		}
+		cancel()
+	}
+	return removed, failed
+}
+
+// ---- reject, draft ----
+
+// DraftField is one review decision on a field.
+type DraftField struct {
+	ID        string `json:"id"`
+	Key       string `json:"key,omitempty"`
+	Action    string `json:"action"` // accept | edit | reject
+	Value     string `json:"value,omitempty"`
+	Overwrite bool   `json:"overwrite,omitempty"`
+}
+
+// EntityChoice is the reviewer's choice for the person or company.
+type EntityChoice struct {
+	Action string `json:"action"` // "" (automatic) | link | create | skip
+	ID     string `json:"id,omitempty"`
+}
+
+// Draft is the reviewer's saved work, applied on confirm.
+type Draft struct {
+	Fields  []DraftField `json:"fields"`
+	Person  EntityChoice `json:"person"`
+	Company EntityChoice `json:"company"`
+}
+
+// SaveDraft stores the reviewer's edits without touching any profile.
+func (s *Service) SaveDraft(db *gorm.DB, actor profiles.Actor, id uuid.UUID, d Draft) error {
+	if err := validateDraft(d); err != nil {
+		return err
+	}
+	return clean(db).Transaction(func(tx *gorm.DB) error {
+		var c models.Capture
+		if err := clean(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", actor.TenantID, id).First(&c).Error; err != nil {
+			return ErrNotFound
+		}
+		if c.Status != StatusNeedsReview && c.Status != StatusAIFailed {
+			return conflict("this capture is already %s", strings.ToLower(c.Status))
+		}
+		b, _ := json.Marshal(d)
+		if err := clean(tx).Model(&c).Update("review", string(b)).Error; err != nil {
+			return err
+		}
+		ids := []string{}
+		for _, f := range d.Fields {
+			ids = append(ids, f.ID+":"+f.Action)
+		}
+		return audit(tx, actor, "CAPTURE_EDIT", id, map[string]interface{}{"decisions": ids})
+	})
+}
+
+// Reject discards a capture: nothing reaches a profile, the file is deleted and
+// the content (transcript, text and proposed values) is cleared.
+func (s *Service) Reject(db *gorm.DB, actor profiles.Actor, id uuid.UUID) error {
+	err := clean(db).Transaction(func(tx *gorm.DB) error {
+		var c models.Capture
+		if err := clean(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", actor.TenantID, id).First(&c).Error; err != nil {
+			return ErrNotFound
+		}
+		if c.Status == StatusRejected {
+			return nil
+		}
+		if c.Status == StatusConfirmed {
+			return conflict("this capture was already confirmed")
+		}
+		now := s.Now()
+		u := actor.UserID
+		if err := clean(tx).Model(&c).Updates(map[string]interface{}{
+			"status": StatusRejected, "rejected_at": now, "rejected_by": &u,
+			"raw_text": "", "segments": "", "extraction": "", "review": "",
+			"media_delete_after": now,
+		}).Error; err != nil {
+			return err
+		}
+		return audit(tx, actor, "CAPTURE_REJECT", id, map[string]interface{}{"method": c.Method})
+	})
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	_ = s.removeMedia(ctx, db, id) // a failure is retried by PurgeDueMedia (media_delete_after is already due)
+	return nil
+}
+
+func validateDraft(d Draft) error {
+	if len(d.Fields) > 100 {
+		return invalid("too many fields")
+	}
+	for _, f := range d.Fields {
+		if f.Action != "accept" && f.Action != "edit" && f.Action != "reject" {
+			return invalid("invalid action %q", f.Action)
+		}
+		if f.Key != "" {
+			if _, ok := fieldByKey[f.Key]; !ok {
+				return invalid("unknown field %q", f.Key)
+			}
+		}
+	}
+	for _, c := range []EntityChoice{d.Person, d.Company} {
+		switch c.Action {
+		case "", "link", "create", "skip":
+		default:
+			return invalid("invalid choice %q", c.Action)
+		}
+		if c.Action == "link" {
+			if _, err := uuid.Parse(c.ID); err != nil {
+				return invalid("choose which record to link to")
+			}
+		}
+	}
+	return nil
+}

@@ -338,6 +338,9 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 	if err := EnsureProfilePermissionsAllTenants(db); err != nil {
 		logger.Warnf("Failed to ensure ProfileIQ permissions: %v", err)
 	}
+	if err := EnsureCapturePermissionsAllTenants(db); err != nil {
+		logger.Warnf("Failed to ensure CaptureIQ permissions: %v", err)
+	}
 
 	logger.Info("Adding foreign key constraints and indexes...")
 
