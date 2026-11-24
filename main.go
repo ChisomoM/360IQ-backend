@@ -161,7 +161,7 @@ func main() {
 	tenantService := services.NewTenantService(cfg, sugar)
 	iq360AdminService := services.NewIQ360AdminService(cfg, sugar)
 	tenantHandler := handlers.NewTenantHandler(tenantService, iq360AdminService, uploadService, cfg.MinioMetaBucket)
-	// Keys are hardcoded in the client constructors for testing; env vars override them.
+	// API keys come only from configuration; a missing key makes calls fail with ErrNotConfigured.
 	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
 	claudeModel := "claude-sonnet-4-6"
 	geminiModel := "gemini-2.5-flash"

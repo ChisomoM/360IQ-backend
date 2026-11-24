@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,11 +23,13 @@ type ClaudeClient struct {
 	httpClient *http.Client
 }
 
+// ErrNotConfigured is returned by Complete when no API key was supplied.
+var ErrNotConfigured = errors.New("AI provider is not configured: no API key set")
+
+// NewClaudeClient never substitutes a built-in key. Without a key the client
+// is still returned (startup must not crash) and Complete reports
+// ErrNotConfigured.
 func NewClaudeClient(apiKey, model string) *ClaudeClient {
-	// Hardcoded for testing — replace with env var in production
-	if apiKey == "" || apiKey == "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" {
-		apiKey = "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"
-	}
 	return &ClaudeClient{
 		apiKey:     apiKey,
 		model:      model,
@@ -56,6 +60,9 @@ type claudeResponse struct {
 }
 
 func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, error) {
+	if strings.TrimSpace(c.apiKey) == "" {
+		return "", fmt.Errorf("Claude: %w", ErrNotConfigured)
+	}
 	log.Printf("[Claude] Sending request to %s (model=%s)", claudeEndpoint, c.model)
 
 	req := claudeRequest{

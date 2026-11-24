@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -20,10 +21,6 @@ type GeminiClient struct {
 }
 
 func NewGeminiClient(apiKey, model string) *GeminiClient {
-	// Hardcoded for testing — replace with env var in production
-	if apiKey == "" {
-		apiKey = "AIzaSyBn985Fj52LrJ4ftSZawIy1l4HsenBOsRg"
-	}
 	return &GeminiClient{
 		apiKey:     apiKey,
 		model:      model,
@@ -53,6 +50,9 @@ type geminiResponse struct {
 }
 
 func (c *GeminiClient) Complete(ctx context.Context, prompt string) (string, error) {
+	if strings.TrimSpace(c.apiKey) == "" {
+		return "", fmt.Errorf("Gemini: %w", ErrNotConfigured)
+	}
 	url := fmt.Sprintf(geminiEndpointFmt, c.model, c.apiKey)
 
 	req := geminiRequest{
