@@ -304,8 +304,9 @@ func main() {
 		}
 	}()
 
-	// Voice recordings kept after a failed transcription are deleted by this sweep
-	// at the latest captures.RetainFailedAudioFor after capture; failed deletes are retried.
+	// Files of finished captures are deleted by this sweep (failed deletes are retried)
+	// and files whose capture row never appeared are cleaned up. Recordings awaiting a
+	// transcript are kept.
 	sweepCtx, stopSweep := context.WithCancel(context.Background())
 	defer stopSweep()
 	go func() {
@@ -314,6 +315,9 @@ func main() {
 		for {
 			if removed, failed := captureService.PurgeDueMedia(db.GetDB()); removed+failed > 0 {
 				sugar.Infof("CaptureIQ media sweep: removed=%d failed=%d", removed, failed)
+			}
+			if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
+				sugar.Infof("CaptureIQ orphan files removed: %d", n)
 			}
 			select {
 			case <-sweepCtx.Done():
