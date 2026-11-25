@@ -249,6 +249,7 @@ func TestSubmitHandler(t *testing.T) {
 	}
 
 	h := NewHandler(mockSvc)
+	h.(*handler).authorize = nil // the mock tests have no database
 	if err := h.Submit(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
@@ -298,6 +299,7 @@ func TestAdminVerifyDocumentHandler(t *testing.T) {
 	}
 
 	h := NewHandler(mockSvc)
+	h.(*handler).authorize = nil // the mock tests have no database
 	if err := h.AdminVerifyDocument(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}

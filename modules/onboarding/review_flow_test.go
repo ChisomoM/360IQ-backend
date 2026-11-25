@@ -13,6 +13,7 @@ import (
 	"backend/internal/testdb"
 	"backend/middleware"
 	"backend/models"
+	"backend/modules/auth"
 	"backend/modules/onboarding"
 	config "backend/pkg"
 	"backend/services"
@@ -384,5 +385,22 @@ func TestOnlyTheTenantAdminCanDriveOnboardingAndApprovalMailsTheOriginalAddress(
 	f.db.Where("tenant_id = ? AND status = ?", tenant, "PENDING_SIGNUP").First(&inv)
 	if inv.Email != "owner@takeover.example" {
 		t.Errorf("the approval invitation went to %q, not the original invite address", inv.Email)
+	}
+}
+
+// N6: public registration cannot join a company that has not been approved.
+func TestPublicRegistrationRefusedForInactiveTenant(t *testing.T) {
+	f := newFlow(t)
+	tenant, _, _ := f.initiate("Closed Co", "owner@closed.example")
+	cfg := &config.Config{}
+	svc := auth.NewService(global.New(cfg, zap.NewNop().Sugar(), services.NewEmailService(cfg), nil))
+	err := svc.Register(f.db, &auth.RegisterRequest{Email: "joiner@closed.example", Password: "a-good-password", FirstName: "J", LastName: "Oiner", TenantID: tenant})
+	if err == nil {
+		t.Fatal("registering into a company that is not active must be refused")
+	}
+	var n int64
+	f.db.Model(&models.User{}).Where("tenant_id = ?", tenant).Count(&n)
+	if n != 0 {
+		t.Errorf("%d users were created", n)
 	}
 }

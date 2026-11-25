@@ -881,9 +881,15 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 				tx.Model(&models.OnboardingInvitation{}).
 					Where("tenant_id = ? AND status IN ?", request.TenantID, []string{"INVITED", "PENDING_SIGNUP"}).
 					Update("status", "EXPIRED")
+				// the address the first setup link went to, not whatever the contact email was edited to
+				inviteEmail := request.ContactEmail
+				var first models.OnboardingInvitation
+				if tx.Where("tenant_id = ?", request.TenantID).Order("created_at ASC").First(&first).Error == nil && first.Email != "" {
+					inviteEmail = first.Email
+				}
 				invitation := models.OnboardingInvitation{
 					TenantID:  request.TenantID,
-					Email:     request.ContactEmail,
+					Email:     inviteEmail,
 					Token:     token,
 					ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
 					Status:    "PENDING_SIGNUP",
@@ -891,7 +897,9 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 				if err := tx.Create(&invitation).Error; err != nil {
 					return err
 				}
-				s.sendApprovalEmail(request, token)
+				toInvite := request
+				toInvite.ContactEmail = inviteEmail
+				s.sendApprovalEmail(toInvite, token)
 			}
 		}
 

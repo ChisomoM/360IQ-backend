@@ -66,5 +66,5 @@ func NewService(app *global.App) Service {
 
 // NewHandler instantiates a new onboarding HTTP handler.
 func NewHandler(svc Service) Handler {
-	return &handler{service: svc, rootDB: db.GetDB}
+	return &handler{service: svc, rootDB: db.GetDB, authorize: tenantAdminOnly}
 }
