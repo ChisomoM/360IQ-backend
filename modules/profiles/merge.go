@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -40,7 +41,8 @@ type MergeSnapshot struct {
 	Survivor     json.RawMessage `json:"survivor"` // survivor row before the merge
 	Merged       json.RawMessage `json:"merged"`   // merged row before the merge
 	SurvivorHash string          `json:"survivor_hash"`
-	MergedAfter  string          `json:"merged_after"` // merged row updated_at after the merge
+	HashCols     []string        `json:"hash_cols,omitempty"` // version 2: the columns the hashes cover
+	MergedAfter  string          `json:"merged_after"`        // merged row updated_at after the merge
 	Changes      []RowChange     `json:"changes"`
 	Created      []string        `json:"created_interaction_ids"`
 	Counts       map[string]int  `json:"counts"`
@@ -501,14 +503,15 @@ func finishMerge(tx *gorm.DB, actor Actor, entityType string, sID, mID uuid.UUID
 		table = "accounts"
 	}
 	snap := MergeSnapshot{
-		Version: 1, EntityType: entityType, Survivor: json.RawMessage(sBefore), Merged: json.RawMessage(mBefore),
+		Version: 2, EntityType: entityType, Survivor: json.RawMessage(sBefore), Merged: json.RawMessage(mBefore),
 		Changes: diffChanges(before, after), Created: created, Counts: counts,
 	}
 	var herr error
-	if snap.SurvivorHash, herr = rowHash(tx, table, actor.TenantID, sID, true); herr != nil {
+	snap.Version, snap.HashCols = 2, jsonKeys(sBefore)
+	if snap.SurvivorHash, herr = canonRowHash(tx, table, actor.TenantID, sID, snap.HashCols, false); herr != nil {
 		return nil, herr
 	}
-	if snap.MergedAfter, herr = rowHash(tx, table, actor.TenantID, mID, false); herr != nil {
+	if snap.MergedAfter, herr = canonRowHash(tx, table, actor.TenantID, mID, snap.HashCols, true); herr != nil {
 		return nil, herr
 	}
 	raw, _ := json.Marshal(snap)
@@ -543,6 +546,52 @@ func rowHash(tx *gorm.DB, table, tenantID string, id uuid.UUID, stripUpdated boo
 	var out string
 	err := clean(tx).Raw("SELECT md5("+expr+"::text) FROM "+table+" t WHERE tenant_id = ? AND id = ?", tenantID, id).Scan(&out).Error
 	return out, err
+}
+
+func jsonKeys(js string) []string {
+	var m map[string]json.RawMessage
+	_ = json.Unmarshal([]byte(js), &m)
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// canonVal makes a JSON value independent of the session time zone: any
+// timestamp string is rewritten in UTC.
+func canonVal(v interface{}) interface{} {
+	if s, ok := v.(string); ok && len(s) >= 19 && s[4] == '-' && s[10] == 'T' {
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-07", "2006-01-02T15:04:05.999999999"} {
+			if t, err := time.Parse(layout, s); err == nil {
+				return t.UTC().Format("2006-01-02T15:04:05.000000Z")
+			}
+		}
+	}
+	return v
+}
+
+// canonRowHash fingerprints only the given columns of a row, in a canonical
+// form. Columns added by later migrations and the session time zone cannot
+// change it, so an undo is not refused after an upgrade.
+func canonRowHash(tx *gorm.DB, table, tenantID string, id uuid.UUID, cols []string, withUpdated bool) (string, error) {
+	var js string
+	if err := clean(tx).Raw("SELECT to_jsonb(t)::text FROM "+table+" t WHERE tenant_id = ? AND id = ?", tenantID, id).Scan(&js).Error; err != nil {
+		return "", err
+	}
+	var m map[string]interface{}
+	if err := json.Unmarshal([]byte(js), &m); err != nil {
+		return "", err
+	}
+	out := map[string]interface{}{}
+	for _, c := range cols {
+		if c == "updated_at" && !withUpdated {
+			continue
+		}
+		out[c] = canonVal(m[c])
+	}
+	return hashJSON(out), nil
 }
 
 // restoreRowJSON writes every column of a row back from its JSON snapshot.
@@ -807,7 +856,13 @@ func verifyUndoSafe(tx *gorm.DB, tenantID string, rec *models.ProfileMerge, snap
 	if st.Deleted || st.Merged != nil {
 		return unsafe("the surviving %s has since been merged into another record or removed. Undo that change first", noun)
 	}
-	if h, err := rowHash(tx, table, tenantID, rec.SurvivorID, true); err != nil || h != snap.SurvivorHash {
+	hashOf := func(id uuid.UUID, withUpdated bool) (string, error) {
+		if snap.Version >= 2 {
+			return canonRowHash(tx, table, tenantID, id, snap.HashCols, withUpdated)
+		}
+		return rowHash(tx, table, tenantID, id, !withUpdated)
+	}
+	if h, err := hashOf(rec.SurvivorID, false); err != nil || h != snap.SurvivorHash {
 		return unsafe("the surviving %s was edited after the merge, so undoing it would overwrite those edits", noun)
 	}
 	var ms state
@@ -815,8 +870,18 @@ func verifyUndoSafe(tx *gorm.DB, tenantID string, rec *models.ProfileMerge, snap
 	if !ms.Deleted || ms.Merged == nil || *ms.Merged != rec.SurvivorID {
 		return unsafe("the merged %s was changed after the merge", noun)
 	}
-	if h, err := rowHash(tx, table, tenantID, rec.MergedID, false); err != nil || h != snap.MergedAfter {
+	if h, err := hashOf(rec.MergedID, true); err != nil || h != snap.MergedAfter {
 		return unsafe("the merged %s was changed after the merge", noun)
+	}
+	// values confirmed or suggested on the survivor after the merge would be erased by an undo
+	var newer int64
+	if err := clean(tx).Model(&models.ProfileFieldValue{}).
+		Where("tenant_id = ? AND entity_type = ? AND entity_id = ? AND created_at > ?", tenantID, rec.EntityType, rec.SurvivorID, rec.MergedAt).
+		Count(&newer).Error; err != nil {
+		return err
+	}
+	if newer > 0 {
+		return unsafe("the surviving %s received new or confirmed values after the merge, so undoing it would lose them", noun)
 	}
 	for _, ch := range snap.Changes {
 		ok, err := currentMatches(tx, tenantID, ch)

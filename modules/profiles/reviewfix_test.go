@@ -162,3 +162,45 @@ func TestMobileMatchAndTrunkZero(t *testing.T) {
 		t.Errorf("mobile not matched: %s", m.Level)
 	}
 }
+
+// M5: undo survives an additive migration and a different session time zone.
+func TestUndoSurvivesAddedColumnAndTimezone(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	s := mkPerson(t, db, a, "Surv", "Ivor", "s@x.example", "", nil)
+	m := mkPerson(t, db, a, "Surv", "Ivor", "m@x.example", "", nil)
+	merge, err := profiles.MergePeople(db, a, s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("ALTER TABLE contacts ADD COLUMN later_feature text").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec("SET TIME ZONE 'Pacific/Auckland'").Error; err != nil {
+		t.Fatal(err)
+	}
+	id, _ := uuid.Parse(merge.ID)
+	if _, err := profiles.UndoMerge(db, a, id); err != nil {
+		t.Fatalf("undo refused after additive migration / time zone: %v", err)
+	}
+}
+
+// M6: undo is refused when the survivor received newer provenance.
+func TestUndoBlockedByNewerProvenanceOnSurvivor(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	s := mkPerson(t, db, a, "Surv", "Ivor", "s@x.example", "", nil)
+	m := mkPerson(t, db, a, "Surv", "Ivor", "m@x.example", "", nil)
+	merge, err := profiles.MergePeople(db, a, s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// an AI suggestion stored after the merge does not change the contact row
+	if _, err := profiles.SaveFieldValue(db, a, profiles.EntityPerson, s, "title", "Late", profiles.SourceInput{Type: profiles.SourceCard, Status: profiles.StatusAISuggested, Confidence: 0.5, StoreOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	id, _ := uuid.Parse(merge.ID)
+	if _, err := profiles.UndoMerge(db, a, id); err == nil {
+		t.Fatal("undo must be refused")
+	}
+}
