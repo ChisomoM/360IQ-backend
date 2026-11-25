@@ -140,7 +140,7 @@ func (h *Handler) Meta(c echo.Context) error {
 		"fields":                Fields,
 		"recent_events":         events,
 		"permissions": map[string]bool{
-			"create": can(PermCreate), "review": rc.canReview, "manage": can(profiles.PermManage), "view_sensitive": rc.actor.CanSeeSensitive,
+			"create": can(PermCreate), "review": rc.canReview, "manage": can(profiles.PermManage), "merge": can(profiles.PermMerge), "view_sensitive": rc.actor.CanSeeSensitive,
 		},
 	}))
 }
