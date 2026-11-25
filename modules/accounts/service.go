@@ -526,7 +526,14 @@ func (s *service) DeleteAccount(db *gorm.DB, id string) error {
 		return fmt.Errorf("invalid account id: %w", err)
 	}
 	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&models.Contact{}).Where("account_id = ?", uid).UpdateColumn("account_id", nil).Error; err != nil {
+		var acc models.Account
+		if err := tx.First(&acc, "id = ?", uid).Error; err != nil {
+			return err
+		}
+		if err := profiles.LockWrites(tx.Session(&gorm.Session{NewDB: true}), acc.TenantID); err != nil {
+			return err
+		}
+		if err := profiles.EndLinksForCompany(tx, acc.TenantID, uid); err != nil {
 			return err
 		}
 		return tx.Delete(&models.Account{}, "id = ?", uid).Error

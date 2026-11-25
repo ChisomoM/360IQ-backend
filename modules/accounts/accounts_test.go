@@ -213,6 +213,9 @@ func TestDeletingAnAccountKeepsPeopleAndHistory(t *testing.T) {
 	if n := countRows(t, e.db, &models.PersonCompanyLink{}, "contact_id = ?", cid); n != 1 {
 		t.Fatal("link history is kept")
 	}
+	if n := countRows(t, e.db, &models.PersonCompanyLink{}, "contact_id = ? AND end_date IS NULL", cid); n != 0 {
+		t.Fatal("M15: a deleted company must have its links ended")
+	}
 	if n := countRows(t, e.db, &models.ProfileInteraction{}, "contact_id = ? AND kind = 'NOTE'", cid); n != 1 {
 		t.Fatal("timeline is kept")
 	}

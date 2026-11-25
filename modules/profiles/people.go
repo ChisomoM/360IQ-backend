@@ -316,6 +316,7 @@ func addLinkTx(tx *gorm.DB, actor Actor, in LinkInput) (*models.PersonCompanyLin
 func syncPrimary(tx *gorm.DB, tenantID string, contactID uuid.UUID) error {
 	var links []models.PersonCompanyLink
 	if err := clean(tx).Where("tenant_id = ? AND contact_id = ? AND end_date IS NULL", tenantID, contactID).
+		Where("account_id IN (SELECT id FROM accounts WHERE tenant_id = ? AND deleted_at IS NULL AND merged_into_id IS NULL)", tenantID).
 		Order("is_primary DESC, created_at DESC").Find(&links).Error; err != nil {
 		return err
 	}
@@ -341,6 +342,46 @@ func syncPrimary(tx *gorm.DB, tenantID string, contactID uuid.UUID) error {
 	}
 	return clean(tx).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, contactID).
 		UpdateColumn("account_id", primary).Error
+}
+
+// EndLinksForCompany ends every active link to a company that is being deleted
+// (the rows stay as history) and repoints each affected person's primary company.
+func EndLinksForCompany(tx *gorm.DB, tenantID string, accountID uuid.UUID) error {
+	var people []uuid.UUID
+	if err := clean(tx).Model(&models.PersonCompanyLink{}).
+		Where("tenant_id = ? AND account_id = ? AND end_date IS NULL AND deleted_at IS NULL", tenantID, accountID).
+		Pluck("contact_id", &people).Error; err != nil {
+		return err
+	}
+	if err := clean(tx).Model(&models.PersonCompanyLink{}).
+		Where("tenant_id = ? AND account_id = ? AND end_date IS NULL AND deleted_at IS NULL", tenantID, accountID).
+		Updates(map[string]interface{}{"end_date": today(), "is_primary": false}).Error; err != nil {
+		return err
+	}
+	if err := clean(tx).Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ?", tenantID, accountID).
+		UpdateColumn("account_id", nil).Error; err != nil {
+		return err
+	}
+	for _, id := range people {
+		// the company row is still live inside this transaction; exclude it explicitly
+		var links []models.PersonCompanyLink
+		if err := clean(tx).Where("tenant_id = ? AND contact_id = ? AND end_date IS NULL AND account_id <> ?", tenantID, id, accountID).
+			Where("account_id IN (SELECT id FROM accounts WHERE tenant_id = ? AND deleted_at IS NULL AND merged_into_id IS NULL)", tenantID).
+			Order("is_primary DESC, created_at DESC").Find(&links).Error; err != nil {
+			return err
+		}
+		var primary *uuid.UUID
+		if len(links) > 0 {
+			primary = &links[0].AccountID
+			if err := clean(tx).Model(&models.PersonCompanyLink{}).Where("id = ?", links[0].ID).Update("is_primary", true).Error; err != nil {
+				return err
+			}
+		}
+		if err := clean(tx).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, id).UpdateColumn("account_id", primary).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UpdateLinkInput changes a link. Nil pointers are left alone; ClearEndDate reopens it.
