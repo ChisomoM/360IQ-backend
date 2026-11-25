@@ -71,4 +71,7 @@ type OnboardingInvitation struct {
 	Token     string    `json:"token" gorm:"uniqueIndex;not null"`
 	ExpiresAt time.Time `json:"expires_at" gorm:"not null"`
 	Status    string    `json:"status" gorm:"not null;default:'PENDING_SIGNUP'"` // PENDING_SIGNUP, CLAIMED, EXPIRED, DISABLED
+	// ClaimedUserID is the admin login this invitation created or set up. Approval
+	// promotes this user, never someone who merely shares the email address.
+	ClaimedUserID *uuid.UUID `json:"-" gorm:"type:uuid"`
 }
