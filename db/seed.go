@@ -4,8 +4,8 @@ import (
 	"backend/models"
 	config "backend/pkg"
 
-	// "fmt"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	// "time"
@@ -46,9 +46,9 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 	// Seed RBAC redesign (3 system roles + 28 permissions).
 	// The default tenant is the only one that gets the demo admin account.
 	if _, err := uuid.Parse(tenantID); err != nil && rolePermissionTenantType(db) == "uuid" {
-		// role_permissions.tenant_id is a uuid on the migrated schema, so a slug such as "dims"
-		// cannot be stored there. Say so once instead of failing half way through the seed.
-		logger.Infof("DEFAULT_TENANT_ID %q is not a uuid: role grants cannot be stored for it on this schema, so the RBAC seed is skipped. Use a uuid for the default tenant.", tenantID)
+		// role_permissions.tenant_id is a uuid on the migrated schema, so a slug such as "dims" cannot be stored
+		// there. Fail clearly: seeding is a development/staging step, so startup continues with this error logged.
+		return fmt.Errorf("DEFAULT_TENANT_ID %q is not a uuid, and role grants cannot be stored for a non-uuid tenant on this schema: set DEFAULT_TENANT_ID to a uuid (or leave it empty to skip seeding)", tenantID)
 	} else if err := SeedRBACRedesign(db, tenantID, cfg, logger, true); err != nil {
 		logger.Warnf("Failed to seed RBAC redesign: %v", err)
 		// Don't fail completely if RBAC seed fails

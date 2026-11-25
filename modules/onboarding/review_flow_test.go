@@ -492,3 +492,22 @@ func TestReactivationRestoresOnlyUsersTheSuspensionDisabled(t *testing.T) {
 		t.Error("a user disabled for another reason must stay disabled")
 	}
 }
+
+// N11: an address that already has an account at another company cannot be claimed (it could never log in).
+func TestClaimRefusedWhenTheEmailBelongsToAnotherCompany(t *testing.T) {
+	f := newFlow(t)
+	other, otherToken, _ := f.initiate("First Co", "shared@both.example")
+	if code, body := f.claim(otherToken, "a-good-password"); code != 200 {
+		t.Fatal(body)
+	}
+	_ = other
+	second, token, _ := f.initiate("Second Co", "shared@both.example")
+	if code, _ := f.claim(token, "a-good-password"); code == 200 {
+		t.Fatal("claiming with an address that belongs to another company must be refused")
+	}
+	var n int64
+	f.db.Model(&models.User{}).Where("tenant_id = ?", second).Count(&n)
+	if n != 0 {
+		t.Error("no user may be created")
+	}
+}

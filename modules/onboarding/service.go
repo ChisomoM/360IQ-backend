@@ -1192,6 +1192,13 @@ func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) e
 				return err
 			}
 		} else {
+			// login looks a person up by email alone, so an address that already belongs to another company
+			// would make this account impossible to sign in to; refuse it here instead of failing later
+			var elsewhere int64
+			tx.Model(&models.User{}).Where("LOWER(email) = ? AND tenant_id <> ?", contactEmail, invite.TenantID).Count(&elsewhere)
+			if elsewhere > 0 {
+				return errors.New("this email address already has an account with another company; ask for the setup link to be sent to a different address")
+			}
 			if strings.TrimSpace(req.Password) == "" {
 				return errors.New("password is required to set up admin account")
 			}
