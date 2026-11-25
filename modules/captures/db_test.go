@@ -2,6 +2,7 @@ package captures_test
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -1154,6 +1155,8 @@ func TestDraftEditsAreSavedAndDriveDuplicateMatching(t *testing.T) {
 	}
 }
 
+var uuidRe = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
 func TestAuditCoversCaptureEditConfirmRejectWithoutRawValues(t *testing.T) {
 	e := newEnv(t)
 	c := e.card(e.sales)
@@ -1175,8 +1178,10 @@ func TestAuditCoversCaptureEditConfirmRejectWithoutRawValues(t *testing.T) {
 		if l.UserID != e.sales.UserID || l.TenantID != tenantA {
 			t.Errorf("audit actor/tenant: %+v", l)
 		}
+		// identifiers are random uuids that can contain digits such as "977" by chance; check the rest
+		details := uuidRe.ReplaceAllString(l.Details, "")
 		for _, secret := range []string{"mwansa", "secret.edit", "Bwalya", "977", "solar", "kwacha", "Mukuba"} {
-			if strings.Contains(l.Details, secret) {
+			if strings.Contains(details, secret) {
 				t.Errorf("audit %s leaks %q: %s", l.Action, secret, l.Details)
 			}
 		}
