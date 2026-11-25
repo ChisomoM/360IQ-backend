@@ -315,3 +315,19 @@ func TestLinkVersusCompanyMergeRace(t *testing.T) {
 		}
 	}
 }
+
+// M4: a later AI need is appended to an earlier AI need.
+func TestAINeedAppendsToEarlierAINeed(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	p := mkPerson(t, db, a, "Need", "Person", "", "", nil)
+	ai := profiles.SourceInput{Type: profiles.SourceNote, Status: profiles.StatusAISuggested, Confidence: 0.8}
+	profiles.SaveFieldValue(db, a, profiles.EntityPerson, p, "stated_needs", "40 solar pumps", ai)
+	ai.Confidence = 0.9
+	profiles.SaveFieldValue(db, a, profiles.EntityPerson, p, "stated_needs", "delivery by March", ai)
+	var c models.Contact
+	db.First(&c, "id = ?", p)
+	if !strings.Contains(c.StatedNeeds, "40 solar pumps") || !strings.Contains(c.StatedNeeds, "delivery by March") {
+		t.Fatalf("both needs must be kept, got %q", c.StatedNeeds)
+	}
+}
