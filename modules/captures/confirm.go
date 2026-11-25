@@ -382,6 +382,35 @@ func (e *engine) existingPerson(id uuid.UUID) error {
 	return nil
 }
 
+// personIsCandidate reports whether id is among the duplicate candidates for the values being saved.
+func (e *engine) personIsCandidate(id uuid.UUID) bool {
+	m, err := profiles.MatchPerson(e.tx, e.actor.TenantID, profiles.PersonMatchInput{
+		FirstName: e.val("person_first_name", false), LastName: e.val("person_last_name", false),
+		Email: e.val("person_email", false), Phone: e.val("person_phone", false), Masked: e.actor.Masked(),
+	})
+	return err == nil && hasCandidate(m, id)
+}
+
+func (e *engine) companyIsCandidate(id uuid.UUID) bool {
+	m, err := profiles.MatchCompany(e.tx, e.actor.TenantID, profiles.CompanyMatchInput{
+		Name: e.val("company_name", false), Website: e.val("company_website", false), Phone: e.val("company_phone", false),
+		Email: e.val("company_email", false), Masked: e.actor.Masked(),
+	})
+	return err == nil && hasCandidate(m, id)
+}
+
+func hasCandidate(m *profiles.MatchResult, id uuid.UUID) bool {
+	if m == nil {
+		return false
+	}
+	for _, c := range m.Candidates {
+		if c.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
 func (e *engine) hasItems(entity string) bool {
 	for _, it := range e.items {
 		if it.Spec.Entity == entity && !it.Skip {
@@ -400,6 +429,9 @@ func (e *engine) resolveCompany() error {
 		id, _ := uuid.Parse(ch.ID)
 		if err := e.existingCompany(id); err != nil {
 			return err
+		}
+		if !ch.Pick && !e.companyIsCandidate(id) {
+			return conflict("the company you chose no longer matches what you entered; review the matches again")
 		}
 		e.companyID, e.companyOutcome = &id, "LINKED"
 		return nil
@@ -441,6 +473,9 @@ func (e *engine) resolvePerson() error {
 		id, _ := uuid.Parse(ch.ID)
 		if err := e.existingPerson(id); err != nil {
 			return err
+		}
+		if !ch.Pick && !e.personIsCandidate(id) {
+			return conflict("the person you chose no longer matches what you entered; review the matches again")
 		}
 		e.personID, e.personOutcome = &id, "LINKED"
 		return nil

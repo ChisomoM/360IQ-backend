@@ -498,6 +498,9 @@ type DraftField struct {
 type EntityChoice struct {
 	Action string `json:"action"` // "" (automatic) | link | create | skip
 	ID     string `json:"id,omitempty"`
+	// Pick says the reviewer deliberately chose a record that is not among the
+	// current duplicate candidates. Without it a link must target a current candidate.
+	Pick bool `json:"pick,omitempty"`
 }
 
 // Draft is the reviewer's saved work, applied on confirm.

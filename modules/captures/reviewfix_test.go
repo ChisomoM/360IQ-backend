@@ -10,6 +10,7 @@ import (
 	"backend/external/clients"
 	"backend/models"
 	"backend/modules/captures"
+	"backend/modules/profiles"
 )
 
 // H1: a late AI result must not resurrect a rejected capture.
@@ -162,5 +163,25 @@ func TestVoiceUnavailableWithoutAudioProvider(t *testing.T) {
 	e.svc.AI = nil
 	if e.svc.VoiceAvailable() {
 		t.Error("no AI means no voice")
+	}
+}
+
+// H10: a link choice must be a current duplicate candidate unless picked on purpose.
+func TestLinkChoiceMustBeCurrentCandidate(t *testing.T) {
+	e := newEnv(t)
+	other, err := profiles.CreatePerson(e.db, e.admin, profiles.PersonInput{FirstName: "Unrelated", LastName: "Someone"}, profiles.CreateOptions{ConfirmCreate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := e.card(e.admin)
+	d := e.acceptAll(e.admin, c)
+	d.Company = captures.EntityChoice{Action: "skip"}
+	d.Person = captures.EntityChoice{Action: "link", ID: other.ID.String()}
+	if _, err := e.svc.Confirm(e.db, e.admin, c.ID, d); !errors.Is(err, captures.ErrConflict) {
+		t.Fatalf("a stale link must be refused, got %v", err)
+	}
+	d.Person.Pick = true
+	if _, err := e.svc.Confirm(e.db, e.admin, c.ID, d); err != nil {
+		t.Fatalf("an explicit pick is allowed: %v", err)
 	}
 }
