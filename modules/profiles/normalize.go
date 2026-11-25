@@ -61,6 +61,9 @@ func NormalizePhone(s string) string {
 	}
 	switch {
 	case plus:
+		if strings.HasPrefix(d, "2600") && len(d) == 13 {
+			return "+260" + d[4:] // "+260 0211 ..." keeps the trunk zero that is dropped abroad
+		}
 		return "+" + d
 	case strings.HasPrefix(d, "00") && len(d) > 9:
 		return "+" + d[2:]

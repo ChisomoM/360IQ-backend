@@ -1,8 +1,8 @@
 package profiles
 
 import (
+	"github.com/google/uuid"
 	"fmt"
-	"strings"
 
 	"backend/models"
 
@@ -112,28 +112,31 @@ func backfillNormalised(db *gorm.DB) error {
 			}
 		}
 	}
-	// mobile numbers became searchable later, and "+260 (0)..." numbers were once normalised wrongly
-	for {
-		var rows []models.Contact
-		if err := db.Unscoped().Where("(COALESCE(mobile, '') <> '' AND COALESCE(normalized_mobile, '') = '' AND normalized_mobile IS DISTINCT FROM '-') OR normalized_phone LIKE '+2600%'").
-			Limit(500).Find(&rows).Error; err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			break
-		}
-		for i := range rows {
-			recomputeContact(&rows[i])
-			if rows[i].NormalizedMobile == "" {
-				rows[i].NormalizedMobile = "-" // unparseable; mark done so the loop ends
-			}
-			if rows[i].NormalizedPhone == "+2600" || strings.HasPrefix(rows[i].NormalizedPhone, "+2600") {
-				rows[i].NormalizedPhone = "+260" + rows[i].NormalizedPhone[5:]
-			}
-			if err := db.Unscoped().Model(&models.Contact{}).Where("id = ?", rows[i].ID).UpdateColumns(map[string]interface{}{
-				"normalized_phone": rows[i].NormalizedPhone, "normalized_mobile": rows[i].NormalizedMobile,
-			}).Error; err != nil {
+	// Mobile numbers became searchable later, and "+260 (0)..." numbers were once normalised
+	// wrongly. One pass over the affected rows by id: every row is visited once, whatever it holds.
+	{
+		last := uuid.Nil
+		for {
+			var rows []models.Contact
+			if err := db.Unscoped().
+				Where("id > ? AND ((COALESCE(mobile, '') <> '' AND COALESCE(normalized_mobile, '') = '') OR normalized_phone LIKE '+2600%')", last).
+				Order("id").Limit(500).Find(&rows).Error; err != nil {
 				return err
+			}
+			if len(rows) == 0 {
+				break
+			}
+			for i := range rows {
+				last = rows[i].ID
+				recomputeContact(&rows[i])
+				if rows[i].NormalizedMobile == "" {
+					rows[i].NormalizedMobile = "-" // not a number: marked so it is not looked at again
+				}
+				if err := db.Unscoped().Model(&models.Contact{}).Where("id = ?", rows[i].ID).UpdateColumns(map[string]interface{}{
+					"normalized_phone": rows[i].NormalizedPhone, "normalized_mobile": rows[i].NormalizedMobile,
+				}).Error; err != nil {
+					return err
+				}
 			}
 		}
 	}

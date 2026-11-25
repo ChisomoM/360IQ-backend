@@ -423,3 +423,33 @@ func TestProvenanceForMobileParentLinkTitleAndMergedText(t *testing.T) {
 		t.Error("undo must remove the merge's provenance rows")
 	}
 }
+
+// N3: the startup backfill must finish on numbers like "+260 000 000 000".
+func TestBackfillTerminatesOnTrunkZeroNumbers(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	p := mkPerson(t, db, a, "Odd", "Number", "", "", nil)
+	if err := db.Model(&models.Contact{}).Where("id = ?", p).UpdateColumns(map[string]interface{}{"mobile": "+260 000 000 000", "normalized_phone": "+260000000000", "normalized_mobile": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	q := mkPerson(t, db, a, "Other", "Number", "", "", nil)
+	db.Model(&models.Contact{}).Where("id = ?", q).UpdateColumns(map[string]interface{}{"phone": "+260 (0)211 111 111", "normalized_phone": "+2600211111111"})
+	done := make(chan error, 1)
+	go func() { done <- profiles.Migrate(db, nil) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the backfill does not terminate")
+	}
+	var c models.Contact
+	db.First(&c, "id = ?", q)
+	if c.NormalizedPhone != "+260211111111" {
+		t.Errorf("a backfilled number must normalise like a new one, got %s", c.NormalizedPhone)
+	}
+	if got := profiles.NormalizePhone("+260 0211 111 111"); got != "+260211111111" {
+		t.Errorf("unbracketed trunk zero: %s", got)
+	}
+}
