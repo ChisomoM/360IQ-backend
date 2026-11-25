@@ -282,6 +282,9 @@ func addLinkTx(tx *gorm.DB, actor Actor, in LinkInput) (*models.PersonCompanyLin
 		return nil, err
 	}
 	in.StartDate, in.EndDate = dateOnly(in.StartDate), dateOnly(in.EndDate)
+	if err := checkNotFuture(in.StartDate, in.EndDate); err != nil {
+		return nil, err
+	}
 	if in.StartDate != nil && in.EndDate != nil && in.EndDate.Before(*in.StartDate) {
 		return nil, invalid("end date cannot be before start date")
 	}
@@ -437,6 +440,9 @@ func UpdateLink(db *gorm.DB, actor Actor, linkID uuid.UUID, in UpdateLinkInput) 
 		if out.StartDate != nil && out.EndDate != nil && out.EndDate.Before(*out.StartDate) {
 			return invalid("end date cannot be before start date")
 		}
+		if err := checkNotFuture(out.StartDate, out.EndDate); err != nil {
+			return err
+		}
 		if out.EndDate == nil {
 			var n int64
 			clean(tx).Model(&models.PersonCompanyLink{}).
@@ -502,6 +508,9 @@ func ChangeJob(db *gorm.DB, actor Actor, in ChangeJobInput) (*ChangeJobResult, e
 		start := today()
 		if in.StartDate != nil {
 			start = *dateOnly(in.StartDate)
+		}
+		if err := checkNotFuture(&start, nil); err != nil {
+			return err
 		}
 		var old models.PersonCompanyLink
 		q := clean(tx).Where("tenant_id = ? AND contact_id = ? AND end_date IS NULL", actor.TenantID, in.ContactID)
@@ -687,6 +696,18 @@ func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, val
 				return fmt.Errorf("%w: %s already has this email address or phone number. Save again with confirm_duplicate to keep both", ErrConflict, cand.Name)
 			}
 		}
+	}
+	return nil
+}
+
+// checkNotFuture refuses a job that starts or ends after today: a link records what has happened.
+func checkNotFuture(start, end *time.Time) error {
+	t := today()
+	if start != nil && start.After(t) {
+		return invalid("the start date cannot be in the future")
+	}
+	if end != nil && end.After(t) {
+		return invalid("the end date cannot be in the future")
 	}
 	return nil
 }

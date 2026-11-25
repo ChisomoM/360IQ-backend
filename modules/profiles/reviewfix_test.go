@@ -354,3 +354,23 @@ func TestEditingToAnExistingEmailOrPhoneNeedsConfirmation(t *testing.T) {
 	}
 	_ = co
 }
+
+// L6: links cannot start or end in the future.
+func TestLinkDatesCannotBeInTheFuture(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	co := mkCompany(t, db, a, "Future Co", "")
+	p := mkPerson(t, db, a, "Future", "Person", "", "", nil)
+	next := time.Now().AddDate(0, 0, 10)
+	if _, err := profiles.AddLink(db, a, profiles.LinkInput{ContactID: p, AccountID: co, StartDate: &next}); !errors.Is(err, profiles.ErrInvalid) {
+		t.Errorf("future start: %v", err)
+	}
+	past := time.Now().AddDate(0, 0, -30)
+	l, err := profiles.AddLink(db, a, profiles.LinkInput{ContactID: p, AccountID: co, StartDate: &past})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := profiles.UpdateLink(db, a, l.ID, profiles.UpdateLinkInput{EndDate: &next}); !errors.Is(err, profiles.ErrInvalid) {
+		t.Errorf("future end: %v", err)
+	}
+}
