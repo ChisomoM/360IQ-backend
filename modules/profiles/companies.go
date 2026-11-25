@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"fmt"
 	"encoding/json"
 	"strings"
 
@@ -199,6 +200,8 @@ type UpdateCompanyInput struct {
 	Sites    *[]Site
 	ParentID *string // "" clears the parent
 	Source   SourceInput
+	// ConfirmDuplicate saves a domain, phone or email another company already has.
+	ConfirmDuplicate bool
 }
 
 // UpdateCompany applies confirmed edits with provenance.
@@ -229,6 +232,9 @@ func UpdateCompany(db *gorm.DB, actor Actor, id uuid.UUID, in UpdateCompanyInput
 			if j := sitesJSON(*in.Sites); !ContainsMask(j) && j != a.Sites {
 				vals = append(vals, FieldInput{"sites", j})
 			}
+		}
+		if err := checkCompanyDuplicateOnEdit(tx, actor, a, vals, in.ConfirmDuplicate); err != nil {
+			return err
 		}
 		src := in.Source
 		if src.Type == "" {
@@ -265,4 +271,40 @@ func UpdateCompany(db *gorm.DB, actor Actor, id uuid.UUID, in UpdateCompanyInput
 		return audit(tx, actor, "PROFILE_COMPANY_UPDATE", "profiles", id, map[string]interface{}{"fields": names})
 	})
 	return results, err
+}
+
+// checkCompanyDuplicateOnEdit is checkPersonDuplicateOnEdit for a company's domain, website, phone and email.
+func checkCompanyDuplicateOnEdit(tx *gorm.DB, actor Actor, a *models.Account, vals []FieldInput, confirmed bool) error {
+	if confirmed || actor.Masked() {
+		return nil
+	}
+	in := CompanyMatchInput{Name: a.Name, Website: a.Website, Domain: a.Domain, Email: a.Email, Phone: a.Phone, ExcludeID: &a.ID}
+	touched := false
+	for _, v := range vals {
+		switch v.Field {
+		case "domain":
+			in.Domain, touched = v.Value, true
+		case "website":
+			in.Website, touched = v.Value, true
+		case "phone":
+			in.Phone, touched = v.Value, true
+		case "email":
+			in.Email, touched = v.Value, true
+		}
+	}
+	if !touched {
+		return nil
+	}
+	m, err := MatchCompany(tx, actor.TenantID, in)
+	if err != nil {
+		return err
+	}
+	for _, cand := range m.Candidates {
+		for _, r := range cand.Reasons {
+			if r == ReasonDomain || r == ReasonPhone || r == ReasonPhoneOtherName {
+				return fmt.Errorf("%w: %s already has this domain or phone number. Save again with confirm_duplicate to keep both", ErrConflict, cand.Name)
+			}
+		}
+	}
+	return nil
 }

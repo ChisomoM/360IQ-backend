@@ -369,6 +369,8 @@ func (h *Handler) UpdatePerson(c echo.Context) error {
 				}
 			}
 			in.Interests = &list
+		case "confirm_duplicate":
+			in.ConfirmDuplicate, _ = v.(bool)
 		case "source":
 			// source is accepted but user edits are always recorded as manual, confirmed
 		default:
@@ -774,6 +776,8 @@ func (h *Handler) UpdateCompany(c echo.Context) error {
 		case "relationship_stage":
 			s, _ := v.(string)
 			in.Fields["lifecycle_stage"] = s
+		case "confirm_duplicate":
+			in.ConfirmDuplicate, _ = v.(bool)
 		case "source", "people_count", "parent_name", "id":
 		default:
 			s, ok := v.(string)

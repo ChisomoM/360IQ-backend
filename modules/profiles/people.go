@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -167,6 +168,8 @@ type UpdatePersonInput struct {
 	Fields    map[string]string
 	Interests *[]string
 	Source    SourceInput
+	// ConfirmDuplicate saves an email or phone that another person already has.
+	ConfirmDuplicate bool
 }
 
 // UpdatePerson applies confirmed edits with provenance.
@@ -198,6 +201,9 @@ func UpdatePerson(db *gorm.DB, actor Actor, id uuid.UUID, in UpdatePersonInput) 
 			}
 		}
 		sort.Slice(vals, func(i, j int) bool { return vals[i].Field < vals[j].Field })
+		if err := checkPersonDuplicateOnEdit(tx, actor, c, vals, in.ConfirmDuplicate); err != nil {
+			return err
+		}
 		first, last := c.FirstName, c.LastName
 		for _, v := range vals {
 			if v.Field == "first_name" {
@@ -650,4 +656,37 @@ func EnsureLinkForContact(tx *gorm.DB, tenantID string, contactID, accountID uui
 		return err
 	}
 	return syncPrimary(tx, tenantID, contactID)
+}
+
+// checkPersonDuplicateOnEdit refuses an edit that gives a person an email or
+// phone another person already has, unless the editor confirmed it. Viewers who
+// may not see contact details are not checked: the answer would reveal them.
+func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, vals []FieldInput, confirmed bool) error {
+	if confirmed || actor.Masked() {
+		return nil
+	}
+	email, phone, touched := c.Email, c.Phone, false
+	for _, v := range vals {
+		switch v.Field {
+		case "email":
+			email, touched = v.Value, true
+		case "phone":
+			phone, touched = v.Value, true
+		}
+	}
+	if !touched {
+		return nil
+	}
+	m, err := MatchPerson(tx, actor.TenantID, PersonMatchInput{FirstName: c.FirstName, LastName: c.LastName, Email: email, Phone: phone, ExcludeID: &c.ID})
+	if err != nil {
+		return err
+	}
+	for _, cand := range m.Candidates {
+		for _, r := range cand.Reasons {
+			if r == ReasonEmail || r == ReasonPhone || r == ReasonPhoneOtherName {
+				return fmt.Errorf("%w: %s already has this email address or phone number. Save again with confirm_duplicate to keep both", ErrConflict, cand.Name)
+			}
+		}
+	}
+	return nil
 }

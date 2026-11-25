@@ -1,6 +1,7 @@
 package profiles_test
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -330,4 +331,26 @@ func TestAINeedAppendsToEarlierAINeed(t *testing.T) {
 	if !strings.Contains(c.StatedNeeds, "40 solar pumps") || !strings.Contains(c.StatedNeeds, "delivery by March") {
 		t.Fatalf("both needs must be kept, got %q", c.StatedNeeds)
 	}
+}
+
+// L3: editing an email or phone to one another person has asks for confirmation.
+func TestEditingToAnExistingEmailOrPhoneNeedsConfirmation(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	mkPerson(t, db, a, "First", "Owner", "taken@x.example", "0977555666", nil)
+	p := mkPerson(t, db, a, "Second", "Person", "", "", nil)
+	for _, f := range []map[string]string{{"email": "taken@x.example"}, {"phone": "0977555666"}} {
+		if _, err := profiles.UpdatePerson(db, a, p, profiles.UpdatePersonInput{Fields: f}); !errors.Is(err, profiles.ErrConflict) {
+			t.Errorf("%v: want a conflict, got %v", f, err)
+		}
+	}
+	if _, err := profiles.UpdatePerson(db, a, p, profiles.UpdatePersonInput{Fields: map[string]string{"email": "taken@x.example"}, ConfirmDuplicate: true}); err != nil {
+		t.Errorf("a confirmed duplicate is saved: %v", err)
+	}
+	co := mkCompany(t, db, a, "Domain Owner Ltd", "owner.example")
+	other := mkCompany(t, db, a, "Different Name Inc", "")
+	if _, err := profiles.UpdateCompany(db, a, other, profiles.UpdateCompanyInput{Fields: map[string]string{"domain": "owner.example"}}); !errors.Is(err, profiles.ErrConflict) {
+		t.Errorf("domain: want a conflict, got %v", err)
+	}
+	_ = co
 }
