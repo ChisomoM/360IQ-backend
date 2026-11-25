@@ -2,6 +2,8 @@ package profiles_test
 
 import (
 	"fmt"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -224,5 +226,92 @@ func TestDuplicateCheckRateLimit(t *testing.T) {
 	}
 	if !profiles.AllowDupCheck(uuid.New(), now) {
 		t.Error("limits are per user")
+	}
+}
+
+// H2b: a merged record's confirmed value beats the survivor's AI value.
+func TestMergeConfirmedBeatsSurvivorAIValue(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	s := mkPerson(t, db, a, "Same", "Name", "", "", nil)
+	m := mkPerson(t, db, a, "Same", "Name", "", "", nil)
+	profiles.SaveFieldValue(db, a, profiles.EntityPerson, s, "title", "AI Title", profiles.SourceInput{Type: profiles.SourceCard, Status: profiles.StatusAISuggested, Confidence: 0.9})
+	profiles.SaveFieldValue(db, a, profiles.EntityPerson, m, "title", "Real Title", profiles.SourceInput{Type: profiles.SourceManual})
+	if _, err := profiles.MergePeople(db, a, s, m); err != nil {
+		t.Fatal(err)
+	}
+	var c models.Contact
+	db.First(&c, "id = ?", s)
+	if c.JobTitle != "Real Title" {
+		t.Fatalf("survivor title %q, want the confirmed one", c.JobTitle)
+	}
+	var cur []models.ProfileFieldValue
+	db.Where("entity_id = ? AND field = 'title' AND is_current", s).Find(&cur)
+	if len(cur) != 1 || cur[0].Value != "Real Title" {
+		t.Errorf("exactly one current title row, the confirmed one: %+v", cur)
+	}
+}
+
+// M1: mixed concurrent link, job-change and merge operations never surface a deadlock.
+func TestConcurrentLinkMergeOperationsDoNotDeadlock(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	const n = 6
+	cos := make([]uuid.UUID, n)
+	ppl := make([]uuid.UUID, n)
+	for i := 0; i < n; i++ {
+		cos[i] = mkCompany(t, db, a, fmt.Sprintf("Concurrent Co %c", 'A'+i), fmt.Sprintf("co%c.example", 'a'+i))
+		ppl[i] = mkPerson(t, db, a, fmt.Sprintf("Pers%c", 'A'+i), fmt.Sprintf("Zed%c", 'A'+i), "", "", &cos[i])
+	}
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var errs []error
+	note := func(err error) {
+		if err != nil && profiles.IsDeadlock(err) {
+			mu.Lock()
+			errs = append(errs, err)
+			mu.Unlock()
+		}
+	}
+	for i := 0; i < n-1; i += 2 {
+		i := i
+		wg.Add(4)
+		go func() { defer wg.Done(); _, err := profiles.MergeCompanies(db, a, cos[i], cos[i+1]); note(err) }()
+		go func() { defer wg.Done(); _, err := profiles.MergePeople(db, a, ppl[i], ppl[i+1]); note(err) }()
+		go func() {
+			defer wg.Done()
+			_, err := profiles.AddLink(db, a, profiles.LinkInput{ContactID: ppl[i], AccountID: cos[i+1]})
+			note(err)
+		}()
+		go func() {
+			defer wg.Done()
+			_, err := profiles.ChangeJob(db, a, profiles.ChangeJobInput{ContactID: ppl[i+1], NewCompanyID: cos[i]})
+			note(err)
+		}()
+	}
+	wg.Wait()
+	if len(errs) > 0 {
+		t.Fatalf("deadlock surfaced: %v", errs[0])
+	}
+}
+
+// M2: a link written while its company is being merged is moved with the merge, never left on the merged company.
+func TestLinkVersusCompanyMergeRace(t *testing.T) {
+	for round := 0; round < 5; round++ {
+		db := setup(t)
+		a := actorFor(t, db, tenantA, true)
+		surv := mkCompany(t, db, a, "Survivor Co", "surv.example")
+		gone := mkCompany(t, db, a, "Merged Co", "gone.example")
+		p := mkPerson(t, db, a, "Race", "Person", "", "", nil)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); profiles.AddLink(db, a, profiles.LinkInput{ContactID: p, AccountID: gone}) }()
+		go func() { defer wg.Done(); profiles.MergeCompanies(db, a, surv, gone) }()
+		wg.Wait()
+		var stray int64
+		db.Model(&models.PersonCompanyLink{}).Where("account_id = ? AND deleted_at IS NULL", gone).Count(&stray)
+		if stray != 0 {
+			t.Fatalf("round %d: %d links remain on the merged company", round, stray)
+		}
 	}
 }

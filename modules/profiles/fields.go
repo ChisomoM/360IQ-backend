@@ -168,6 +168,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 	}
 
 	var cur CurrentState
+	var curText string
 	var set func(string)
 	var save func() error
 	switch entityType {
@@ -190,6 +191,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		}
 		p := spec.ptr(c)
 		cur = currentState(tx, actor.TenantID, entityType, entityID, field, *p)
+		curText = *p
 		set = func(v string) {
 			if field == "email" || field == "phone" {
 				v = strings.TrimSpace(v)
@@ -220,6 +222,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		}
 		p := spec.ptr(a)
 		cur = currentState(tx, actor.TenantID, entityType, entityID, field, *p)
+		curText = *p
 		set = func(v string) {
 			if field == "domain" {
 				v = CompanyDomain(v)
@@ -240,6 +243,15 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		// fill-only never replaces a confirmed value or one a user cleared, but a
 		// confirmed value from the user still beats an AI suggestion
 		apply = apply && cur.Status == StatusAISuggested && src.Status == StatusConfirmed
+	}
+
+	// a newer AI need, commitment or note is added to an earlier AI one, not put in its place
+	if apply && src.Status == StatusAISuggested && cur.HasValue && strings.TrimSpace(curText) != "" &&
+		(field == "stated_needs" || field == "commitments" || field == "notes") {
+		if !strings.Contains(strings.ToLower(curText), strings.ToLower(value)) {
+			value = strings.TrimSpace(curText) + "
+" + value
+		}
 	}
 
 	row := models.ProfileFieldValue{
