@@ -6,6 +6,7 @@
 package testdb
 
 import (
+	"net/url"
 	"fmt"
 	"os"
 	"strings"
@@ -115,9 +116,12 @@ func User(t *testing.T, db *gorm.DB, tenantID, roleSlug string) models.User {
 	return u
 }
 
-// OpenProduction is Open with the settings production uses when it connects:
-// foreign key constraints are not created by AutoMigrate. Run db.MigrateDB (or
-// RunMigrations) and the module migrations on it to get the real schema.
+// OpenProduction is Open with the settings production uses when it connects
+// (foreign key constraints are not created by AutoMigrate), on a database of its own.
+// The SQL migrations look at information_schema without naming a schema, so two
+// schemas of one database would see each other's tables; a database per test
+// keeps them apart, as in production. Run db.MigrateDB (or RunMigrations) and the
+// module migrations on it to get the real schema.
 func OpenProduction(t *testing.T) *gorm.DB {
 	t.Helper()
 	dsn := URL(t)
@@ -125,23 +129,24 @@ func OpenProduction(t *testing.T) *gorm.DB {
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	schema := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
-	if err := root.Exec("CREATE SCHEMA " + schema).Error; err != nil {
-		t.Fatalf("create schema: %v", err)
+	name := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if err := root.Exec("CREATE DATABASE " + name + " TEMPLATE template0 ENCODING 'UTF8'").Error; err != nil {
+		t.Fatalf("create database: %v", err)
 	}
-	sep := "?"
-	if strings.Contains(dsn, "?") {
-		sep = "&"
-	}
-	db, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	u, err := url.Parse(dsn)
 	if err != nil {
-		t.Fatalf("connect to schema: %v", err)
+		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+	}
+	u.Path = "/" + name
+	db, err := gorm.Open(postgres.Open(u.String()), &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatalf("connect to database: %v", err)
 	}
 	sqlDB, _ := db.DB()
 	sqlDB.SetMaxOpenConns(20)
 	t.Cleanup(func() {
 		sqlDB.Close()
-		root.Exec("DROP SCHEMA " + schema + " CASCADE")
+		root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
 		if r, err := root.DB(); err == nil {
 			r.Close()
 		}

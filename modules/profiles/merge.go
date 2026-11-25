@@ -414,15 +414,6 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 		return nil, err
 	}
 	var createdFV []string
-	for field, val := range map[string]string{"stated_needs": s.StatedNeeds, "commitments": s.Commitments, "notes": s.Notes, "interests": s.Interests} {
-		if filled[field] {
-			id, err := recordProvenance(tx, actor, EntityPerson, sID, field, val, SourceMerge, mID.String(), now)
-			if err != nil {
-				return nil, err
-			}
-			createdFV = append(createdFV, id.String())
-		}
-	}
 
 	// move related rows
 	counts := map[string]int{}
@@ -460,6 +451,15 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 	// the survivor's own current values win; the merged record's become alternatives
 	if err := demoteDuplicateCurrents(tx, actor.TenantID, EntityPerson, sID, mID, filled, now); err != nil {
 		return nil, err
+	}
+	for field, val := range map[string]string{"stated_needs": s.StatedNeeds, "commitments": s.Commitments, "notes": s.Notes, "interests": s.Interests} {
+		if filled[field] {
+			id, err := recordProvenance(tx, actor, EntityPerson, sID, field, val, SourceMerge, mID.String(), now)
+			if err != nil {
+				return nil, err
+			}
+			createdFV = append(createdFV, id.String())
+		}
 	}
 	if err := syncPrimary(tx, actor.TenantID, sID); err != nil {
 		return nil, err
@@ -735,15 +735,6 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 		return nil, err
 	}
 	var createdFV []string
-	for field, val := range map[string]string{"notes": s.Notes, "background_notes": s.BackgroundNotes, "reputation_notes": s.ReputationNotes, "aliases": s.Aliases, "sites": s.Sites} {
-		if filled[field] {
-			id, err := recordProvenance(tx, actor, EntityCompany, sID, field, val, SourceMerge, mID.String(), now)
-			if err != nil {
-				return nil, err
-			}
-			createdFV = append(createdFV, id.String())
-		}
-	}
 
 	counts := map[string]int{}
 	run := func(key string, r *gorm.DB) error {
@@ -794,6 +785,15 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 	// the survivor's own current values win; the merged record's become alternatives
 	if err := demoteDuplicateCurrents(tx, actor.TenantID, EntityCompany, sID, mID, filled, now); err != nil {
 		return nil, err
+	}
+	for field, val := range map[string]string{"notes": s.Notes, "background_notes": s.BackgroundNotes, "reputation_notes": s.ReputationNotes, "aliases": s.Aliases, "sites": s.Sites} {
+		if filled[field] {
+			id, err := recordProvenance(tx, actor, EntityCompany, sID, field, val, SourceMerge, mID.String(), now)
+			if err != nil {
+				return nil, err
+			}
+			createdFV = append(createdFV, id.String())
+		}
 	}
 	// one primary link per person again (an ended duplicate may have held the flag)
 	var affected []uuid.UUID
