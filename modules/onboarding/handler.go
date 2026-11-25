@@ -1,7 +1,7 @@
 package onboarding
 
 import (
-	"backend/db"
+	"backend/models"
 	"backend/pkg/response"
 	"io"
 	"net/http"
@@ -14,14 +14,42 @@ import (
 
 type handler struct {
 	service Service
+	// rootDB returns the unscoped connection used by public routes.
+	rootDB func() *gorm.DB
+	// authorize decides who may drive the client onboarding; nil allows everyone (unit tests with a mock service)
+	authorize func(c echo.Context, db *gorm.DB, tenantID string) bool
 }
 
 // Compile-time interface check
 var _ Handler = (*handler)(nil)
 
+// tenantAdminOnly lets only the company's administrator (its super_admin, which is who claims
+// the setup link) drive the onboarding: any other user of the tenant, such as someone who
+// registered with the tenant id, must not edit what the reviewers will approve or read it.
+func tenantAdminOnly(c echo.Context, dbConn *gorm.DB, tenantID string) bool {
+	// once the company is active the onboarding record is no longer being decided
+	var state string
+	dbConn.Session(&gorm.Session{NewDB: true}).Model(&models.OnboardingRequest{}).Where("tenant_id = ?", tenantID).Select("state").Scan(&state)
+	if state == "ACTIVE" {
+		return true
+	}
+	uid, _ := c.Get("user_id").(string)
+	var n int64
+	dbConn.Session(&gorm.Session{NewDB: true}).Model(&models.User{}).
+		Where("id::text = ? AND tenant_id = ? AND role_slug = ? AND is_active", uid, tenantID, "super_admin").Count(&n)
+	if n == 0 {
+		_ = c.JSON(http.StatusForbidden, response.Error("Only the company administrator can do this"))
+		return false
+	}
+	return true
+}
+
 func (h *handler) Submit(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 
 	var req SubmitRequest
 	if err := c.Bind(&req); err != nil {
@@ -39,6 +67,9 @@ func (h *handler) Submit(c echo.Context) error {
 func (h *handler) UpdateDraft(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 
 	var req SubmitRequest
 	if err := c.Bind(&req); err != nil {
@@ -56,6 +87,9 @@ func (h *handler) UpdateDraft(c echo.Context) error {
 func (h *handler) UploadDocument(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 
 	docType := c.FormValue("document_type")
 	if docType == "" {
@@ -84,6 +118,9 @@ func (h *handler) UploadDocument(c echo.Context) error {
 func (h *handler) GetStatus(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 
 	dto, err := h.service.GetStatus(dbConn, tenantID)
 	if err != nil {
@@ -96,6 +133,9 @@ func (h *handler) GetStatus(c echo.Context) error {
 func (h *handler) GetTimeline(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 
 	timeline, err := h.service.GetTimeline(dbConn, tenantID)
 	if err != nil {
@@ -108,6 +148,9 @@ func (h *handler) GetTimeline(c echo.Context) error {
 func (h *handler) DownloadDocument(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
+	if h.authorize != nil && !h.authorize(c, dbConn, tenantID) {
+		return nil
+	}
 	bucket := c.QueryParam("bucket")
 	object := c.QueryParam("object")
 
@@ -275,7 +318,7 @@ func (h *handler) AdminDownloadDocument(c echo.Context) error {
 // PreviewInvitation runs on a public route: no JWT or TenantMiddleware, so the
 // context has no scoped "db". The invitation token itself scopes the lookup.
 func (h *handler) PreviewInvitation(c echo.Context) error {
-	dbConn := db.GetDB()
+	dbConn := h.rootDB()
 	token := c.QueryParam("token")
 
 	dto, err := h.service.PreviewInvitation(dbConn, token)
@@ -289,7 +332,7 @@ func (h *handler) PreviewInvitation(c echo.Context) error {
 // ClaimInvitation runs on a public route: no JWT or TenantMiddleware, so the
 // context has no scoped "db". The invitation token itself scopes the claim.
 func (h *handler) ClaimInvitation(c echo.Context) error {
-	dbConn := db.GetDB()
+	dbConn := h.rootDB()
 
 	var req ClaimInvitationRequest
 	if err := c.Bind(&req); err != nil {
@@ -302,15 +345,4 @@ func (h *handler) ClaimInvitation(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Account claimed and configured successfully", nil))
-}
-
-func (h *handler) LatestDebug(c echo.Context) error {
-	dbConn := db.GetDB()
-
-	dto, err := h.service.LatestDebug(dbConn)
-	if err != nil {
-		return c.JSON(http.StatusNotFound, response.Error(err.Error()))
-	}
-
-	return c.JSON(http.StatusOK, response.Success(dto))
 }

@@ -249,6 +249,7 @@ func TestSubmitHandler(t *testing.T) {
 	}
 
 	h := NewHandler(mockSvc)
+	h.(*handler).authorize = nil // the mock tests have no database
 	if err := h.Submit(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
@@ -298,6 +299,7 @@ func TestAdminVerifyDocumentHandler(t *testing.T) {
 	}
 
 	h := NewHandler(mockSvc)
+	h.(*handler).authorize = nil // the mock tests have no database
 	if err := h.AdminVerifyDocument(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
@@ -316,7 +318,6 @@ func TestClaimInvitationHandler(t *testing.T) {
 	c := e.NewContext(req, rec)
 
 	var dummyDB *gorm.DB
-	c.Set("db", dummyDB)
 
 	mockSvc := &mockService{
 		ClaimInvitationFunc: func(db *gorm.DB, req ClaimInvitationRequest) error {
@@ -327,7 +328,7 @@ func TestClaimInvitationHandler(t *testing.T) {
 		},
 	}
 
-	h := NewHandler(mockSvc)
+	h := &handler{service: mockSvc, rootDB: func() *gorm.DB { return dummyDB }}
 	if err := h.ClaimInvitation(c); err != nil {
 		t.Fatalf("handler returned error: %v", err)
 	}
@@ -335,4 +336,8 @@ func TestClaimInvitationHandler(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Errorf("expected status 200, got %d", rec.Code)
 	}
+}
+
+func (m *mockService) InitiateOnboarding(db *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
+	return nil, nil
 }

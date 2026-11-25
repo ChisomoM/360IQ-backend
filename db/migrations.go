@@ -198,6 +198,10 @@ func RunMigrations(migrationDB *gorm.DB, logger *zap.SugaredLogger) error {
 func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 	logger.Info("Running migrations for unified database...")
 
+	if err := ensureMarkersTable(db); err != nil {
+		return err
+	}
+
 	// Create required PostgreSQL extensions
 	if err := db.Exec("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"").Error; err != nil {
 		logger.Warnf("Failed to create uuid-ossp extension: %v", err)
@@ -250,6 +254,10 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 
 	// Stage 3: RBAC Redesign - Add new tables for permission overrides and maker-checker workflow
 	// Now tables like user_departments can reference their FK tables safely
+	if err := migrateOnboardingRequests(db, logger); err != nil {
+		return fmt.Errorf("failed to migrate onboarding requests: %w", err)
+	}
+
 	if err := db.AutoMigrate(
 		&models.UserPermissionOverride{},
 		&models.UserDepartment{},
@@ -261,6 +269,14 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		&models.OnboardingRequest{},
 		&models.OnboardingDocument{},
 		&models.OnboardingInvitation{},
+		&models.Account{},
+		&models.BusinessUnit{},
+		&models.Contact{},
+		&models.PersonCompanyLink{},
+		&models.ProfileFieldValue{},
+		&models.ProfileInteraction{},
+		&models.CompanyDocument{},
+		&models.ProfileMerge{},
 	); err != nil {
 		return fmt.Errorf("failed to create RBAC redesign and onboarding tables: %w", err)
 	}
@@ -319,6 +335,15 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 		if err := executeSQLFile(db, migrationFile, logger); err != nil {
 			logger.Warnf("Failed to execute deferred SQL migration %s: %v", migrationFile, err)
 		}
+	}
+
+	// ProfileIQ permissions for tenants that existed before the feature. Needs
+	// role_permissions.tenant_id, which the migrations above have just ensured.
+	if err := EnsureProfilePermissionsAllTenants(db); err != nil {
+		logger.Warnf("Failed to ensure ProfileIQ permissions: %v", err)
+	}
+	if err := EnsureCapturePermissionsAllTenants(db); err != nil {
+		logger.Warnf("Failed to ensure CaptureIQ permissions: %v", err)
 	}
 
 	logger.Info("Adding foreign key constraints and indexes...")

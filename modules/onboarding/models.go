@@ -102,7 +102,6 @@ type InvitationPreviewResponse struct {
 	FirstName       string `json:"first_name,omitempty"`
 	LastName        string `json:"last_name,omitempty"`
 	CompanyName     string `json:"company_name,omitempty"`
-	Token           string `json:"token,omitempty"`
 }
 
 // ResendInvitationRequest is the payload for resending an invitation.

@@ -3,6 +3,7 @@ package routes
 import (
 	"backend/handlers"
 	internalMiddleware "backend/middleware"
+	"backend/modules/accounts"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -16,6 +17,8 @@ import (
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
 	"backend/modules/onboarding"
+	"backend/modules/captures"
+	"backend/modules/profiles"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
 	"backend/modules/workflows"
@@ -75,6 +78,9 @@ func (r *Router) Setup(
 	// AI Chat & Calendar Handlers
 	chatHandler chat.Handler,
 	calendarOAuthHandler calendar.Handler,
+	accountHandler accounts.Handler,
+	profilesHandler *profiles.Handler,
+	capturesHandler *captures.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -163,6 +169,9 @@ func (r *Router) Setup(
 	r.setupSignatureRoutes(api, signatureHandler)
 	r.setupHRRoutes(r.Echo.Group("/api/v1"), api, hrHandler)
 	r.setupChatRoutes(api, chatHandler)
+	r.setupAccountRoutes(api, accountHandler)
+	r.setupProfileRoutes(api, profilesHandler)
+	r.setupCaptureRoutes(api, capturesHandler)
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

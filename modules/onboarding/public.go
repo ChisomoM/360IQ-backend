@@ -1,6 +1,7 @@
 package onboarding
 
 import (
+	"backend/db"
 	"backend/global"
 
 	"github.com/labstack/echo/v4"
@@ -30,7 +31,6 @@ type Service interface {
 	// Invitation claim
 	PreviewInvitation(db *gorm.DB, token string) (*InvitationPreviewResponse, error)
 	ClaimInvitation(db *gorm.DB, req ClaimInvitationRequest) error
-	LatestDebug(db *gorm.DB) (*InvitationPreviewResponse, error)
 }
 
 // Handler defines the interface for HTTP handlers.
@@ -57,7 +57,6 @@ type Handler interface {
 	// Public invitation claim endpoints
 	PreviewInvitation(c echo.Context) error
 	ClaimInvitation(c echo.Context) error
-	LatestDebug(c echo.Context) error
 }
 
 // NewService instantiates a new onboarding service implementation.
@@ -67,5 +66,5 @@ func NewService(app *global.App) Service {
 
 // NewHandler instantiates a new onboarding HTTP handler.
 func NewHandler(svc Service) Handler {
-	return &handler{service: svc}
+	return &handler{service: svc, rootDB: db.GetDB, authorize: tenantAdminOnly}
 }

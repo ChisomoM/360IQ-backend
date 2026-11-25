@@ -218,3 +218,9 @@ func CanAccessDocument(db *gorm.DB, actor *models.User, doc *models.Document) bo
 
 	return false
 }
+
+// UserHasPermission is the exported form of userHasPermission for modules that
+// need to check a single permission code for an already-authenticated actor.
+func UserHasPermission(db *gorm.DB, user *models.User, code string) bool {
+	return userHasPermission(db, user, code)
+}

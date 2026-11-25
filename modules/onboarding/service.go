@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net/mail"
 	"os"
 	"strings"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type service struct {
@@ -313,6 +315,30 @@ func (s *service) seedTenantMetadata(tx *gorm.DB, tenantID string) error {
 	return nil
 }
 
+// minPasswordLength matches the rest of the app (modules/auth requires min=8).
+const minPasswordLength = 8
+
+// validateSubmission checks the fields a submitted request must have.
+func validateSubmission(req SubmitRequest) error {
+	missing := []string{}
+	for _, f := range []struct{ name, v string }{
+		{"company name", req.CompanyName}, {"company type", req.CompanyType}, {"registration number", req.RegistrationNumber},
+		{"location", req.Location}, {"district", req.District}, {"province", req.Province},
+		{"contact email", req.ContactEmail}, {"contact phone", req.ContactPhone}, {"commercial lead", req.CommercialLead},
+	} {
+		if strings.TrimSpace(f.v) == "" {
+			missing = append(missing, f.name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("required before submitting: %s", strings.Join(missing, ", "))
+	}
+	if _, err := mail.ParseAddress(strings.TrimSpace(req.ContactEmail)); err != nil {
+		return errors.New("contact email is not a valid email address")
+	}
+	return nil
+}
+
 // Submit handles saving and submitting a client's corporate details.
 func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*OnboardingResponse, error) {
 	var request models.OnboardingRequest
@@ -339,9 +365,14 @@ func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*
 		request.State = "SUBMITTED"
 	}
 
-	// Enforce uploading at least one document before submission
+	// A draft may be incomplete; a submission may not. The binding tags are not enforced by the server.
+	if err := validateSubmission(req); err != nil {
+		return nil, err
+	}
+
+	// Enforce uploading at least one document for this request before submission
 	var docCount int64
-	dbConn.Model(&models.OnboardingDocument{}).Where("tenant_id = ?", tenantID).Count(&docCount)
+	dbConn.Model(&models.OnboardingDocument{}).Where("tenant_id = ? AND onboarding_request_id = ?", tenantID, request.ID).Count(&docCount)
 	if docCount == 0 {
 		return nil, errors.New("at least one corporate compliance document (e.g. PACRA Incorporation Certificate) must be uploaded before submitting")
 	}
@@ -597,6 +628,20 @@ func (s *service) GetDocumentBytes(dbConn *gorm.DB, bucket, object, tenantID str
 
 // InitiateOnboarding provisions a new tenant and generates a pending onboarding request and claim setup token.
 func (s *service) InitiateOnboarding(dbConn *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
+	// one transaction: a failure leaves no half-created tenant behind
+	var resp *OnboardingResponse
+	err := dbConn.Transaction(func(tx *gorm.DB) error {
+		r, err := s.initiate(tx, companyName, contactEmail)
+		resp = r
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+func (s *service) initiate(dbConn *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
 	tenant := models.Tenant{
 		Name:   companyName,
 		Status: "inactive", // inactive until onboarding request is APPROVED & ACTIVE!
@@ -676,10 +721,13 @@ func (s *service) AdminList(dbConn *gorm.DB, stateFilter, listScope string, page
 	var total int64
 
 	query := dbConn.Model(&models.OnboardingRequest{})
-	if stateFilter != "" {
+	if listScope == "unclaimed" {
+		// companies whose setup link nobody has used yet, which the actionable list hides
+		query = query.Where("state = ? AND NOT EXISTS (SELECT 1 FROM onboarding_invitations i WHERE i.tenant_id = onboarding_requests.tenant_id AND i.status = ?)", "REGISTERED", "CLAIMED")
+	} else if stateFilter != "" {
 		query = query.Where("state = ?", stateFilter)
 	} else if listScope == "actionable" {
-		query = query.Where("state NOT IN ?", []string{"REGISTERED", "DEACTIVATED"})
+		query = query.Where("state NOT IN ?", []string{"REGISTERED", "ACTIVE", "DEACTIVATED"})
 	}
 
 	if err := query.Count(&total).Error; err != nil {
@@ -802,20 +850,24 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 				return err
 			}
 
-			// Generate invitation setup link
-			contactEmail := strings.ToLower(strings.TrimSpace(request.ContactEmail))
-			var existingUser models.User
-			userExists := tx.Where("email = ? AND tenant_id = ?", contactEmail, request.TenantID).First(&existingUser).Error == nil
-
-			if userExists {
-				// Promotion of already existing user profile
+			// Only a reviewer's approval can make the company ACTIVE. The admin to promote
+			// is the user who claimed the setup link, whatever email they used; a user who
+			// merely has the contact email is not promoted.
+			var claimed models.OnboardingInvitation
+			var admin models.User
+			haveAdmin := false
+			if tx.Where("tenant_id = ? AND status = ? AND claimed_user_id IS NOT NULL", request.TenantID, "CLAIMED").
+				Order("updated_at DESC").First(&claimed).Error == nil && claimed.ClaimedUserID != nil {
+				haveAdmin = tx.Where("id = ? AND tenant_id = ?", *claimed.ClaimedUserID, request.TenantID).First(&admin).Error == nil
+			}
+			if haveAdmin {
 				request.State = "ACTIVE"
 				if err := tx.Save(&request).Error; err != nil {
 					return err
 				}
-				existingUser.RoleSlug = "super_admin"
-				existingUser.IsActive = true
-				if err := tx.Save(&existingUser).Error; err != nil {
+				admin.RoleSlug = "super_admin"
+				admin.IsActive = true
+				if err := tx.Save(&admin).Error; err != nil {
 					return err
 				}
 				if err := syncTenantFromOnboarding(tx, request, true); err != nil {
@@ -826,9 +878,18 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 				_, _ = rand.Read(tokenBytes)
 				token := hex.EncodeToString(tokenBytes)
 
+				tx.Model(&models.OnboardingInvitation{}).
+					Where("tenant_id = ? AND status IN ?", request.TenantID, []string{"INVITED", "PENDING_SIGNUP"}).
+					Update("status", "EXPIRED")
+				// the address the first setup link went to, not whatever the contact email was edited to
+				inviteEmail := request.ContactEmail
+				var first models.OnboardingInvitation
+				if tx.Where("tenant_id = ?", request.TenantID).Order("created_at ASC").First(&first).Error == nil && first.Email != "" {
+					inviteEmail = first.Email
+				}
 				invitation := models.OnboardingInvitation{
 					TenantID:  request.TenantID,
-					Email:     request.ContactEmail,
+					Email:     inviteEmail,
 					Token:     token,
 					ExpiresAt: time.Now().Add(7 * 24 * time.Hour),
 					Status:    "PENDING_SIGNUP",
@@ -836,7 +897,9 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 				if err := tx.Create(&invitation).Error; err != nil {
 					return err
 				}
-				s.sendApprovalEmail(request, token)
+				toInvite := request
+				toInvite.ContactEmail = inviteEmail
+				s.sendApprovalEmail(toInvite, token)
 			}
 		}
 
@@ -910,8 +973,17 @@ func (s *service) AdminResendInvitation(dbConn *gorm.DB, requestID string, admin
 		return err
 	}
 
-	if request.State != "APPROVED" && request.State != "ACTIVE" {
-		return errors.New("invitations can only be resent for APPROVED or ACTIVE clients")
+	switch request.State {
+	case "APPROVED", "ACTIVE":
+	case "REGISTERED", "SUBMITTED", "UNDER_REVIEW", "INFO_REQUESTED", "REJECTED":
+		// the setup link can be resent while nobody has claimed it yet
+		var claimed int64
+		dbConn.Model(&models.OnboardingInvitation{}).Where("tenant_id = ? AND status = ?", request.TenantID, "CLAIMED").Count(&claimed)
+		if claimed > 0 {
+			return errors.New("the setup link has already been claimed")
+		}
+	default:
+		return fmt.Errorf("invitations cannot be resent for a %s company", request.State)
 	}
 
 	targetEmail := request.ContactEmail
@@ -1050,69 +1122,47 @@ func (s *service) PreviewInvitation(dbConn *gorm.DB, token string) (*InvitationP
 	return resp, nil
 }
 
-// LatestDebug finds the most recent pending setup token for demo purposes.
-func (s *service) LatestDebug(dbConn *gorm.DB) (*InvitationPreviewResponse, error) {
-	var invite models.OnboardingInvitation
-	if err := dbConn.Where("status = ?", "PENDING_SIGNUP").Order("created_at desc").First(&invite).Error; err != nil {
-		return nil, errors.New("no pending onboarding invitations found")
-	}
-
-	var req models.OnboardingRequest
-	if err := dbConn.Where("tenant_id = ?", invite.TenantID).First(&req).Error; err != nil {
-		return nil, errors.New("associated onboarding request not found")
-	}
-
-	resp := &InvitationPreviewResponse{
-		Valid:       true,
-		Email:       invite.Email,
-		CompanyName: req.CompanyName,
-		Token:       invite.Token,
-	}
-
-	var existingUser models.User
-	if err := dbConn.Where("email = ? AND tenant_id = ?", strings.ToLower(invite.Email), invite.TenantID).First(&existingUser).Error; err == nil {
-		resp.ExistingAccount = true
-		resp.FirstName = existingUser.FirstName
-		resp.LastName = existingUser.LastName
-	}
-
-	return resp, nil
-}
-
-// ClaimInvitation processes tokens to configure primary administrator logins.
+// ClaimInvitation processes the setup link: it creates or sets up the admin
+// login and marks the invitation CLAIMED. It does not activate the company. The
+// request moves to ACTIVE only when it was already APPROVED by a reviewer; any
+// other state is left as it is, and a suspended or deactivated company cannot be
+// claimed. A repeated claim succeeds without changing anything (and never resets
+// the password). The invitation row is locked, so two claims cannot both succeed.
 func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) error {
-	var invite models.OnboardingInvitation
-	if err := dbConn.Where("token = ?", req.Token).First(&invite).Error; err != nil {
+	var probe models.OnboardingInvitation
+	if err := dbConn.Where("token = ?", req.Token).First(&probe).Error; err != nil {
 		return errors.New("invalid or expired setup token")
-	}
-
-	if invite.Status == "CLAIMED" {
-		var req models.OnboardingRequest
-		if err := dbConn.Where("tenant_id = ?", invite.TenantID).First(&req).Error; err == nil && req.State == "ACTIVE" {
-			return nil // Idempotency check
-		}
-		return errors.New("token already claimed")
-	}
-
-	if invite.Status != "INVITED" && invite.Status != "PENDING_SIGNUP" {
-		return errors.New("invalid or expired setup token")
-	}
-
-	if time.Now().After(invite.ExpiresAt) {
-		invite.Status = "EXPIRED"
-		_ = dbConn.Save(&invite)
-		return errors.New("setup link has expired")
 	}
 
 	var request models.OnboardingRequest
-	if err := dbConn.Where("tenant_id = ?", invite.TenantID).First(&request).Error; err != nil {
-		return err
-	}
-
+	var invite models.OnboardingInvitation
 	err := dbConn.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", probe.ID).First(&invite).Error; err != nil {
+			return errors.New("invalid or expired setup token")
+		}
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", invite.TenantID).First(&request).Error; err != nil {
+			return err
+		}
+		if request.State == "SUSPENDED" || request.State == "DEACTIVATED" {
+			return errors.New("this company is not active; contact the platform administrator")
+		}
+		if invite.Status == "CLAIMED" {
+			return nil // repeated claim: nothing changes
+		}
+		if invite.Status != "INVITED" && invite.Status != "PENDING_SIGNUP" {
+			return errors.New("invalid or expired setup token")
+		}
+		if time.Now().After(invite.ExpiresAt) {
+			tx.Model(&invite).Update("status", "EXPIRED")
+			return errors.New("setup link has expired")
+		}
+
 		contactEmail := strings.ToLower(strings.TrimSpace(invite.Email))
 		var user models.User
 		userExists := tx.Where("email = ? AND tenant_id = ?", contactEmail, invite.TenantID).First(&user).Error == nil
+		if strings.TrimSpace(req.Password) != "" && len(req.Password) < minPasswordLength {
+			return fmt.Errorf("password must be at least %d characters", minPasswordLength)
+		}
 
 		if userExists {
 			user.RoleSlug = "super_admin"
@@ -1145,29 +1195,29 @@ func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) e
 			}
 		}
 
-		// Update invitation status
 		invite.Status = "CLAIMED"
+		uid := user.ID
+		invite.ClaimedUserID = &uid
 		if err := tx.Save(&invite).Error; err != nil {
 			return err
 		}
 
-		// Update request state
-		request.State = "ACTIVE"
-		if err := tx.Save(&request).Error; err != nil {
-			return err
+		// Only a reviewer's approval activates the company; claiming does not.
+		if request.State == "APPROVED" {
+			request.State = "ACTIVE"
+			if err := tx.Save(&request).Error; err != nil {
+				return err
+			}
+			return syncTenantFromOnboarding(tx, request, true)
 		}
-
-		// Promote and activate tenant
-		return syncTenantFromOnboarding(tx, request, true)
+		return nil
 	})
-
 	if err != nil {
 		return err
 	}
 
-	s.writeAuditLog(dbConn, invite.TenantID, "CLAIM_INVITATION", "onboarding_invitations", invite.ID.String(),
+	s.writeAuditLog(dbConn, probe.TenantID, "CLAIM_INVITATION", "onboarding_invitations", probe.ID.String(),
 		fmt.Sprintf("Primary contact claimed corporate setup link for '%s'", request.CompanyName))
-
 	return nil
 }
 

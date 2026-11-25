@@ -80,6 +80,14 @@ func (s *service) Login(db *gorm.DB, req *LoginRequest) (*LoginResponse, error) 
 
 // Register creates a new user account.
 func (s *service) Register(db *gorm.DB, req *RegisterRequest) error {
+	// Public sign-up may only join a company that is active: before approval the tenant belongs to
+	// the person who was invited, and anyone else registering would be inside it.
+	var active int64
+	db.Raw(`SELECT COUNT(*) FROM onboarding_requests WHERE tenant_id = ? AND state = 'ACTIVE'`, req.TenantID).Scan(&active)
+	if active == 0 {
+		return errors.New("registration is not open for this company")
+	}
+
 	// Hash password
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
 	if err != nil {

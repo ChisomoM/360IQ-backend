@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -21,11 +23,13 @@ type ClaudeClient struct {
 	httpClient *http.Client
 }
 
+// ErrNotConfigured is returned by Complete when no API key was supplied.
+var ErrNotConfigured = errors.New("AI provider is not configured: no API key set")
+
+// NewClaudeClient never substitutes a built-in key. Without a key the client
+// is still returned (startup must not crash) and Complete reports
+// ErrNotConfigured.
 func NewClaudeClient(apiKey, model string) *ClaudeClient {
-	// Hardcoded for testing — replace with env var in production
-	if apiKey == "" || apiKey == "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" {
-		apiKey = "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"
-	}
 	return &ClaudeClient{
 		apiKey:     apiKey,
 		model:      model,
@@ -56,7 +60,10 @@ type claudeResponse struct {
 }
 
 func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, error) {
-	log.Printf("[Claude] Sending request to %s (model=%s, apiKeyLen=%s)", claudeEndpoint, c.model, c.apiKey)
+	if strings.TrimSpace(c.apiKey) == "" {
+		return "", fmt.Errorf("Claude: %w", ErrNotConfigured)
+	}
+	log.Printf("[Claude] Sending request to %s (model=%s)", claudeEndpoint, c.model)
 
 	req := claudeRequest{
 		Model:     c.model,
@@ -79,9 +86,9 @@ func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, err
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		log.Printf("[Claude] HTTP error: %v", err)
-		getAILogger().Printf("provider=claude model=%s result=error response=%v", c.model, err)
-		return "", fmt.Errorf("calling Claude: %w", err)
+		log.Printf("[Claude] HTTP error: %s", sanitizeHTTPError(err))
+		logAIFailure(ctx, "claude", c.model, sanitizeHTTPError(err))
+		return "", fmt.Errorf("calling Claude: %s", sanitizeHTTPError(err))
 	}
 	defer resp.Body.Close()
 	log.Printf("[Claude] Response status: %d", resp.StatusCode)
@@ -89,12 +96,12 @@ func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, err
 	raw, _ := io.ReadAll(resp.Body)
 	var result claudeResponse
 	if err := json.Unmarshal(raw, &result); err != nil {
-		getAILogger().Printf("provider=claude model=%s result=error response=%s", c.model, string(raw))
+		logAIFailure(ctx, "claude", c.model, string(raw))
 		return "", fmt.Errorf("parsing Claude response: %w", err)
 	}
 
 	if result.Error != nil {
-		getAILogger().Printf("provider=claude model=%s result=error response=%s", c.model, string(raw))
+		logAIFailure(ctx, "claude", c.model, string(raw))
 		return "", fmt.Errorf("Claude API error: %s", result.Error.Message)
 	}
 
@@ -105,6 +112,6 @@ func (c *ClaudeClient) Complete(ctx context.Context, prompt string) (string, err
 		}
 	}
 
-	getAILogger().Printf("provider=claude model=%s result=error response=%s", c.model, string(raw))
+	logAIFailure(ctx, "claude", c.model, string(raw))
 	return "", fmt.Errorf("no text content in Claude response")
 }

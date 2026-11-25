@@ -12,6 +12,9 @@ import (
 	"backend/external/clients"
 	"backend/global"
 	"backend/handlers"
+	"backend/modules/accounts"
+	"backend/modules/captures"
+	"backend/modules/profiles"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -121,6 +124,31 @@ func main() {
 	// Phase 2: Analytics module (modular pattern — service receives app, not individual services)
 	analyticsHandler := analytics.NewHandler(analytics.NewService(app))
 
+	accountService := accounts.NewService(app)
+	accountHandler := accounts.NewHandler(accountService)
+	profilesHandler := profiles.NewHandler()
+
+	// CaptureIQ: leads from a form, a card photo, a voice debrief or a note.
+	// Unlike the document AI above, this uses only providers whose key is set in
+	// the environment, so with none set captures are kept and finished by hand.
+	var captureAI captures.AI
+	if ai := clients.NewCaptureAI(clients.AIConfig{
+		Provider: cfg.AIProvider, GeminiKey: cfg.GeminiApiKey, ClaudeKey: cfg.ClaudeApiKey,
+		GeminiModel: captureGeminiModel(cfg), ClaudeModel: "claude-sonnet-4-6",
+	}); ai != nil {
+		captureAI = ai
+	} else {
+		sugar.Warn("CaptureIQ: no AI provider key configured; captures will be kept for manual review")
+	}
+	var captureBlobs captures.BlobStore
+	if minioClient != nil && cfg.MinioBucket != "" {
+		captureBlobs = &captures.MinioStore{Client: minioClient, Bucket: cfg.MinioBucket}
+	}
+	captureService := captures.NewService(captureAI, captureBlobs)
+	// several environments may share one bucket: CAPTURE_BLOB_PREFIX (for example "uat/") keeps their files, and the orphan sweep, apart
+	captureService.KeyPrefix = os.Getenv("CAPTURE_BLOB_PREFIX")
+	capturesHandler := captures.NewHandler(captureService)
+
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
 	// PermissionChecker for future middleware integration.
@@ -135,7 +163,7 @@ func main() {
 	tenantService := services.NewTenantService(cfg, sugar)
 	iq360AdminService := services.NewIQ360AdminService(cfg, sugar)
 	tenantHandler := handlers.NewTenantHandler(tenantService, iq360AdminService, uploadService, cfg.MinioMetaBucket)
-	// Keys are hardcoded in the client constructors for testing; env vars override them.
+	// API keys come only from configuration; a missing key makes calls fail with ErrNotConfigured.
 	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
 	claudeModel := "claude-sonnet-4-6"
 	geminiModel := "gemini-2.5-flash"
@@ -211,10 +239,28 @@ func main() {
 		sugar.Fatalf("Failed to run migrations: %v", err)
 	}
 
+	// ProfileIQ: schema tweaks, matching columns and the person-company link backfill.
+	if err := profiles.Migrate(migrationDB, sugar); err != nil {
+		sugar.Fatalf("Failed to run ProfileIQ migrations: %v", err)
+	}
+	if err := captures.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run CaptureIQ migrations: %v", err)
+	}
+
+	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
+		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
+	}
+
 	// Run seeding (In development and staging)
 	if cfg.Env == "development" || cfg.Env == "staging" {
 		if err := db.Seed(migrationDB, cfg, sugar); err != nil {
 			sugar.Warnf("Failed to run seeding: %v", err)
+		}
+		// Demo companies and people for the default tenant (see modules/profiles/seed_demo.go)
+		if cfg.DefaultTenantID != "" {
+			if err := profiles.SeedDemo(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
+				sugar.Warnf("Failed to seed ProfileIQ demo data: %v", err)
+			}
 		}
 	}
 
@@ -252,12 +298,38 @@ func main() {
 		// AI Chat & Calendar Handlers
 		chatModuleHandler,
 		calendarModuleHandler,
+		accountHandler,
+		profilesHandler,
+		capturesHandler,
 	)
 
 	// Graceful shutdown
 	go func() {
 		if err := e.Start(":" + cfg.Port); err != nil {
 			sugar.Errorf("Server failed to start: %v", err)
+		}
+	}()
+
+	// Files of finished captures are deleted by this sweep (failed deletes are retried)
+	// and files whose capture row never appeared are cleaned up. Recordings awaiting a
+	// transcript are kept.
+	sweepCtx, stopSweep := context.WithCancel(context.Background())
+	defer stopSweep()
+	go func() {
+		t := time.NewTicker(10 * time.Minute)
+		defer t.Stop()
+		for {
+			if removed, failed := captureService.PurgeDueMedia(db.GetDB()); removed+failed > 0 {
+				sugar.Infof("CaptureIQ media sweep: removed=%d failed=%d", removed, failed)
+			}
+			if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
+				sugar.Infof("CaptureIQ orphan files removed: %d", n)
+			}
+			select {
+			case <-sweepCtx.Done():
+				return
+			case <-t.C:
+			}
 		}
 	}()
 
@@ -273,4 +345,12 @@ func main() {
 	}
 
 	sugar.Info("Server exited")
+}
+
+// captureGeminiModel is the Gemini model for CaptureIQ: AI_MODEL when the provider is Gemini, else the default.
+func captureGeminiModel(cfg *config.Config) string {
+	if cfg.AIModel != "" && (cfg.AIProvider == "gemini" || cfg.AIProvider == "") {
+		return cfg.AIModel
+	}
+	return "gemini-2.5-flash"
 }

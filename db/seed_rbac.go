@@ -23,6 +23,22 @@ type rolePermEntry struct {
 // role and re-inserts them with tenant_id correctly set. It replaces the GORM
 // Association API which cannot populate the extra tenant_id column.
 func replaceRolePermissions(db *gorm.DB, role models.Role, perms []models.Permission, tenantID string) error {
+	// The system grants are written once per role. Seeding runs again at approval and on every
+	// development start, and must not wipe the ProfileIQ and CaptureIQ grants, grants an admin
+	// added, or ones an admin revoked.
+	marker := "rbac_seed:" + role.ID.String()
+	if done, err := hasMarker(db, marker); err != nil {
+		return err
+	} else if done {
+		return nil
+	}
+	if err := replaceRolePermissionsNow(db, role, perms, tenantID); err != nil {
+		return err
+	}
+	return setMarker(db, marker)
+}
+
+func replaceRolePermissionsNow(db *gorm.DB, role models.Role, perms []models.Permission, tenantID string) error {
 	if err := db.Exec("DELETE FROM role_permissions WHERE role_id = ?", role.ID).Error; err != nil {
 		return err
 	}
@@ -42,7 +58,7 @@ func replaceRolePermissions(db *gorm.DB, role models.Role, perms []models.Permis
 
 // SeedRBACRedesign seeds the new RBAC system (3 system roles + 28 permissions)
 // This is idempotent and safe to call multiple times.
-// createDefaultAdmin controls whether the well-known admin@unidims.com demo
+// createDefaultAdmin controls whether the configured SEED_ADMIN_EMAIL default
 // account is created — only the default tenant should ever get it.
 func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *zap.SugaredLogger, createDefaultAdmin bool) error {
 	logger.Info("Seeding RBAC redesign...")
@@ -272,13 +288,22 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 
 	logger.Info("Assigned permissions to system roles")
 
-	// Create or update default super admin user
+	// ProfileIQ permissions are added after the role assignment above, which
+	// replaces role grants wholesale.
+	if err := EnsureProfilePermissions(db, tenantID); err != nil {
+		return err
+	}
+	if err := EnsureCapturePermissions(db, tenantID); err != nil {
+		return err
+	}
+
 	if createDefaultAdmin {
 		// Create or update default super admin user
 		var superAdminUser models.User
 		err := db.Where("email = ? AND tenant_id = ?", cfg.SeedAdminEmail, tenantID).First(&superAdminUser).Error
 		if err != nil {
 			if gorm.ErrRecordNotFound == err {
+				// Create new super admin
 				hash, _ := bcrypt.GenerateFromPassword([]byte(cfg.SeedAdminPassword), 12)
 				superAdminUser = models.User{
 					TenantID:     tenantID,
