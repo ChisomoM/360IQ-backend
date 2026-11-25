@@ -78,3 +78,24 @@ func TestCapturePermissionsGrantedOnceAndRevocationSticks(t *testing.T) {
 		t.Error("a revoked permission came back on restart")
 	}
 }
+
+// M11: the same holds for ProfileIQ permissions.
+func TestProfilePermissionsGrantedOnceAndRevocationSticks(t *testing.T) {
+	db := testdb.NewBase(t)
+	if err := db.Create(&models.Role{TenantID: "t-prof", Slug: "user", Name: "user", IsSystem: true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureProfilePermissions(db, "t-prof"); err != nil {
+		t.Fatal(err)
+	}
+	if !roleHas(t, db, "t-prof", "user", "profiles.manage") {
+		t.Fatal("first run grants it")
+	}
+	db.Exec(`DELETE FROM role_permissions WHERE tenant_id = ? AND permission_id IN (SELECT id FROM permissions WHERE tenant_id = ? AND code = 'profiles.manage')`, "t-prof", "t-prof")
+	if err := EnsureProfilePermissions(db, "t-prof"); err != nil {
+		t.Fatal(err)
+	}
+	if roleHas(t, db, "t-prof", "user", "profiles.manage") {
+		t.Error("a revoked permission came back")
+	}
+}

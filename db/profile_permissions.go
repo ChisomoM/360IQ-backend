@@ -23,9 +23,27 @@ var profileRoleGrants = map[string][]string{
 }
 
 // EnsureProfilePermissions adds the ProfileIQ permissions to a tenant and grants
-// them to its system roles. It only adds: existing grants and customisations
-// are never removed, so it is safe to run on every start.
+// them to its system roles, once per tenant (a marker row records it), so a
+// permission an admin later revoked is not granted again on the next start.
 func EnsureProfilePermissions(db *gorm.DB, tenantID string) error {
+	marker := "profile_permissions:" + tenantID
+	if err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_markers (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`).Error; err != nil {
+		return err
+	}
+	var done int64
+	if err := db.Raw(`SELECT COUNT(*) FROM schema_markers WHERE name = ?`, marker).Scan(&done).Error; err != nil {
+		return err
+	}
+	if done > 0 {
+		return nil
+	}
+	if err := grantProfilePermissions(db, tenantID); err != nil {
+		return err
+	}
+	return db.Exec(`INSERT INTO schema_markers (name) VALUES (?) ON CONFLICT DO NOTHING`, marker).Error
+}
+
+func grantProfilePermissions(db *gorm.DB, tenantID string) error {
 	for _, p := range ProfilePermissions {
 		if err := db.Exec(`INSERT INTO permissions (id, created_at, updated_at, tenant_id, code, description)
 			SELECT gen_random_uuid(), now(), now(), ?, ?, ?

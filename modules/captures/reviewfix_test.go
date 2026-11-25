@@ -185,3 +185,29 @@ func TestLinkChoiceMustBeCurrentCandidate(t *testing.T) {
 		t.Fatalf("an explicit pick is allowed: %v", err)
 	}
 }
+
+// H7/M10: ids and files derived from a client key never collide across users or tenants.
+func TestSameClientKeyDifferentUsersAndTenantsNeverCollide(t *testing.T) {
+	e := newEnv(t)
+	k := key()
+	in := captures.CreateInput{Method: captures.MethodCard, ClientKey: k, Data: jpegBytes, DeclaredMIME: "image/jpeg"}
+	seen := map[string]bool{}
+	for _, a := range []profiles.Actor{e.sales, e.admin, e.other} {
+		c, err := e.svc.Submit(e.db, a, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.CreatedBy != a.UserID || c.TenantID != a.TenantID {
+			t.Fatalf("capture belongs to someone else: %+v", c)
+		}
+		key := c.ID.String() + c.MediaKey
+		if seen[c.ID.String()] || seen[c.MediaKey] {
+			t.Fatal("id or file collided")
+		}
+		seen[c.ID.String()], seen[c.MediaKey] = true, true
+		_ = key
+	}
+	if e.store.Count() != 3 {
+		t.Errorf("three separate files expected, got %d", e.store.Count())
+	}
+}
