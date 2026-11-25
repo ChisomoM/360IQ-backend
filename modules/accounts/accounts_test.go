@@ -281,3 +281,47 @@ func TestAccountOwnerAndParentMustBelongToTenant(t *testing.T) {
 		t.Error("nothing may be created")
 	}
 }
+
+// H3: the old write endpoints use matching, provenance and audit.
+func TestOldWritesGoThroughProfilesMatchingProvenanceAndAudit(t *testing.T) {
+	e := setup(t)
+	accountID, contactID := e.makeAccountAndContact(t)
+
+	var prov, aud int64
+	e.db.Model(&models.ProfileFieldValue{}).Where("entity_id = ? AND field = 'phone'", accountID).Count(&prov)
+	e.db.Model(&models.AuditLog{}).Where("resource_id = ?", accountID).Count(&aud)
+	if prov == 0 || aud == 0 {
+		t.Errorf("company create needs provenance (%d) and audit (%d)", prov, aud)
+	}
+	e.db.Model(&models.ProfileFieldValue{}).Where("entity_id = ? AND field = 'title'", contactID).Count(&prov)
+	if prov == 0 {
+		t.Error("person create needs title provenance")
+	}
+
+	// a company that looks like an existing one is a 409 the screens can confirm
+	code, body := e.call(t, e.h.CreateAccount, "POST", "", `{"name":"Mukuba Copper Limited","registration_number":"RC-2"}`, e.admin)
+	if code != http.StatusConflict || !strings.Contains(body, "POSSIBLE_DUPLICATES") {
+		t.Fatalf("a similar company must be a 409 with the matches: %d %s", code, body)
+	}
+	if code, body = e.call(t, e.h.CreateAccount, "POST", "", `{"name":"Mukuba Copper Limited","registration_number":"RC-2","confirm_create":true}`, e.admin); code != http.StatusCreated {
+		t.Fatalf("create anyway: %d %s", code, body)
+	}
+	// the same for a person
+	code, body = e.call(t, e.h.CreateContact, "POST", "", `{"first_name":"Bwalya","last_name":"Mwansa","email":"someone.else@example.com"}`, e.admin, accountID)
+	if code != http.StatusConflict || !strings.Contains(body, "decision_required") {
+		t.Fatalf("a similar person must be a 409: %d %s", code, body)
+	}
+	// an edit is recorded with provenance and an audit entry
+	if code, body = e.call(t, e.h.UpdateContact, "PUT", "", `{"first_name":"Bwalya","last_name":"Mwansa","job_title":"Director","email":"bwalya.private@mukuba.example.com"}`, e.admin, contactID); code != http.StatusOK {
+		t.Fatalf("update: %d %s", code, body)
+	}
+	var cur models.ProfileFieldValue
+	if err := e.db.Where("entity_id = ? AND field = 'title' AND is_current", contactID).First(&cur).Error; err != nil || cur.Value != "Director" {
+		t.Errorf("the edit needs a current provenance row: %+v %v", cur, err)
+	}
+	var edits int64
+	e.db.Model(&models.AuditLog{}).Where("resource_id = ? AND action = 'PROFILE_PERSON_UPDATE'", contactID).Count(&edits)
+	if edits == 0 {
+		t.Error("the edit must be audited")
+	}
+}

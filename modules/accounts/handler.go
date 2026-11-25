@@ -1,6 +1,8 @@
 package accounts
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -8,6 +10,7 @@ import (
 	"backend/modules/profiles"
 	"backend/pkg/response"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
 )
@@ -63,6 +66,29 @@ func hasMask(vals ...string) bool {
 	return false
 }
 
+// actorOf is the signed-in user as ProfileIQ sees them.
+func actorOf(c echo.Context) profiles.Actor {
+	tenantID, _ := c.Get("tenantID").(string)
+	uid, _ := uuid.Parse(fmt.Sprint(c.Get("user_id")))
+	user, _ := c.Get("user").(*models.User)
+	return profiles.Actor{UserID: uid, TenantID: tenantID, CanSeeSensitive: profiles.ViewerCanSeeSensitive(c), User: user}
+}
+
+// writeFailure answers a failed write: a possible duplicate is a 409 with the matches (the
+// screens offer "create anyway"), a conflict is a 409, anything else a 400.
+func writeFailure(c echo.Context, err error) error {
+	var dup *DuplicateError
+	if errors.As(err, &dup) {
+		return c.JSON(http.StatusConflict, response.Success(map[string]interface{}{
+			"outcome": profiles.OutcomePossible, "decision_required": dup.Entity, "match": dup.Match.MaskedForViewer(actorOf(c)),
+		}))
+	}
+	if errors.Is(err, profiles.ErrConflict) {
+		return c.JSON(http.StatusConflict, response.Error(profiles.UserMessage(err)))
+	}
+	return c.JSON(http.StatusBadRequest, response.Error(profiles.UserMessage(err)))
+}
+
 func (h *handler) CreateAccount(c echo.Context) error {
 	tenantID := c.Get("tenantID").(string)
 	dbConn := c.Get("db").(*gorm.DB)
@@ -76,9 +102,9 @@ func (h *handler) CreateAccount(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Masked values cannot be saved"))
 	}
 
-	dto, err := h.service.CreateAccount(dbConn, tenantID, req)
+	dto, err := h.service.CreateAccount(dbConn, actorOf(c), tenantID, req)
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+		return writeFailure(c, err)
 	}
 	if !profiles.ViewerCanSeeSensitive(c) {
 		maskAccountDTO(dto)
@@ -157,12 +183,12 @@ func (h *handler) UpdateAccount(c echo.Context) error {
 	req.Notes = keepIfMasked(req.Notes, stored.Notes, !sensitive)
 	req.TaxNumber = keepIfMasked(req.TaxNumber, stored.TaxNumber, !sensitive)
 
-	dto, err := h.service.UpdateAccount(dbConn, id, req)
+	dto, err := h.service.UpdateAccount(dbConn, actorOf(c), id, req)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return c.JSON(http.StatusNotFound, response.Error("Account not found"))
 		}
-		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+		return writeFailure(c, err)
 	}
 	if !sensitive {
 		maskAccountDTO(dto)
@@ -196,9 +222,9 @@ func (h *handler) CreateContact(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Masked values cannot be saved"))
 	}
 
-	dto, err := h.service.CreateContact(dbConn, tenantID, accountID, req)
+	dto, err := h.service.CreateContact(dbConn, actorOf(c), tenantID, accountID, req)
 	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+		return writeFailure(c, err)
 	}
 	if !profiles.ViewerCanSeeSensitive(c) {
 		maskContactDTO(dto)
@@ -247,12 +273,12 @@ func (h *handler) UpdateContact(c echo.Context) error {
 	req.LinkedInURL = keepIfMasked(req.LinkedInURL, stored.LinkedInURL, !sensitive)
 	req.Notes = keepIfMasked(req.Notes, stored.Notes, !sensitive)
 
-	dto, err := h.service.UpdateContact(dbConn, id, req)
+	dto, err := h.service.UpdateContact(dbConn, actorOf(c), id, req)
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return c.JSON(http.StatusNotFound, response.Error("Contact not found"))
 		}
-		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
+		return writeFailure(c, err)
 	}
 	if !sensitive {
 		maskContactDTO(dto)

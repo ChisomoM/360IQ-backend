@@ -281,91 +281,87 @@ func validateRefs(db *gorm.DB, tenantID string, ownerID, parentID, selfID *uuid.
 }
 
 // Service Implementation
-func (s *service) CreateAccount(db *gorm.DB, tenantID string, req CreateAccountRequest) (*AccountDTO, error) {
+// DuplicateError is returned when a write would create a record that looks like an
+// existing one. The handler answers 409 with the matches; sending the request again
+// with confirm_create set creates it anyway.
+type DuplicateError struct {
+	Entity string
+	Match  *profiles.MatchResult
+}
+
+func (e *DuplicateError) Error() string { return "this " + e.Entity + " looks like an existing record" }
+
+func parseOptionalID(v *string, name string) (*uuid.UUID, error) {
+	if v == nil || *v == "" {
+		return nil, nil
+	}
+	uid, err := uuid.Parse(*v)
+	if err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", name, err)
+	}
+	return &uid, nil
+}
+
+// Writes below go through the profiles functions, so duplicate matching, field
+// provenance and the audit trail apply to the old endpoints as well. Only columns
+// ProfileIQ does not track (tier, headcount, revenue, tags, status, owner) are set directly.
+
+func (s *service) CreateAccount(db *gorm.DB, actor profiles.Actor, tenantID string, req CreateAccountRequest) (*AccountDTO, error) {
 	if err := validateAccountReq(req); err != nil {
 		return nil, err
 	}
-
-	var ownerID *uuid.UUID
-	if req.OwnerID != nil && *req.OwnerID != "" {
-		uid, err := uuid.Parse(*req.OwnerID)
-		if err != nil {
-			return nil, fmt.Errorf("invalid owner_id: %w", err)
-		}
-		ownerID = &uid
-	}
-
-	var parentAccountID *uuid.UUID
-	if req.ParentAccountID != nil && *req.ParentAccountID != "" {
-		uid, err := uuid.Parse(*req.ParentAccountID)
-		if err != nil {
-			return nil, fmt.Errorf("invalid parent_account_id: %w", err)
-		}
-		parentAccountID = &uid
-	}
-
-	if err := validateRefs(db, tenantID, ownerID, parentAccountID, nil); err != nil {
+	ownerID, err := parseOptionalID(req.OwnerID, "owner_id")
+	if err != nil {
 		return nil, err
 	}
+	parentID, err := parseOptionalID(req.ParentAccountID, "parent_account_id")
+	if err != nil {
+		return nil, err
+	}
+	if err := validateRefs(db, tenantID, ownerID, parentID, nil); err != nil {
+		return nil, err
+	}
+	actor.TenantID = tenantID
 
-	tagsJSON := "[]"
-	if len(req.Tags) > 0 {
-		b, err := json.Marshal(req.Tags)
-		if err == nil {
-			tagsJSON = string(b)
+	res, err := profiles.CreateCompany(db, actor, profiles.CompanyInput{
+		Name: req.Name, LegalName: req.LegalName, Website: req.Website, Industry: req.Industry, LifecycleStage: req.LifecycleStage,
+		Address: req.Address, District: req.District, Province: req.Province, Country: req.Country,
+		Phone: req.Phone, Email: req.Email, Notes: req.Notes, RegistrationNumber: req.RegistrationNumber, TaxNumber: req.TaxNumber,
+		ParentID: parentID,
+	}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
+	if err != nil {
+		return nil, err
+	}
+	if res.Outcome == profiles.OutcomePossible {
+		return nil, &DuplicateError{Entity: "company", Match: res.Match}
+	}
+
+	if res.Outcome == profiles.OutcomeCreated {
+		tagsJSON := "[]"
+		if len(req.Tags) > 0 {
+			if b, err := json.Marshal(req.Tags); err == nil {
+				tagsJSON = string(b)
+			}
+		}
+		status, tier := req.Status, req.StrategicTier
+		if status == "" {
+			status = "ACTIVE"
+		}
+		if tier == "" {
+			tier = "BRONZE"
+		}
+		if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).Updates(map[string]interface{}{
+			"sub_sector": req.SubSector, "employee_count": req.EmployeeCount, "annual_revenue": req.AnnualRevenue,
+			"strategic_tier": tier, "is_strategic_account": req.IsStrategicAccount, "owner_id": ownerID, "tags": tagsJSON, "status": status,
+		}).Error; err != nil {
+			return nil, err
 		}
 	}
 
-	lifecycleStage := req.LifecycleStage
-	if lifecycleStage == "" {
-		lifecycleStage = "LEAD"
-	}
-	strategicTier := req.StrategicTier
-	if strategicTier == "" {
-		strategicTier = "BRONZE"
-	}
-	status := req.Status
-	if status == "" {
-		status = "ACTIVE"
-	}
-
-	account := &models.Account{
-		TenantID:           tenantID,
-		Name:               req.Name,
-		LegalName:          req.LegalName,
-		RegistrationNumber: req.RegistrationNumber,
-		TaxNumber:          req.TaxNumber,
-		Website:            req.Website,
-		Industry:           req.Industry,
-		SubSector:          req.SubSector,
-		EmployeeCount:      req.EmployeeCount,
-		AnnualRevenue:      req.AnnualRevenue,
-		LifecycleStage:     lifecycleStage,
-		StrategicTier:      strategicTier,
-		IsStrategicAccount: req.IsStrategicAccount,
-		OwnerID:            ownerID,
-		ParentAccountID:    parentAccountID,
-		Address:            req.Address,
-		District:           req.District,
-		Province:           req.Province,
-		Country:            req.Country,
-		Phone:              req.Phone,
-		Email:              req.Email,
-		Tags:               tagsJSON,
-		Notes:              req.Notes,
-		Status:             status,
-		Aliases:            "[]",
-		Sites:              "[]",
-	}
-	profiles.RecomputeAccount(account)
-
-	if err := db.Create(account).Error; err != nil {
+	account := &models.Account{}
+	if err := db.Preload("Owner").Preload("ParentAccount").First(account, "id = ?", res.ID).Error; err != nil {
 		return nil, err
 	}
-
-	// Fetch to get nested structures populated
-	db.Preload("Owner").Preload("ParentAccount").First(account, "id = ?", account.ID)
-
 	return mapToAccountDTO(account), nil
 }
 
@@ -437,83 +433,69 @@ func (s *service) ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ow
 	return results, total, nil
 }
 
-func (s *service) UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest) (*AccountDTO, error) {
+func (s *service) UpdateAccount(db *gorm.DB, actor profiles.Actor, id string, req CreateAccountRequest) (*AccountDTO, error) {
 	if err := validateAccountReq(req); err != nil {
 		return nil, err
 	}
-
 	account := &models.Account{}
 	if err := db.First(account, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
-
-	var ownerID *uuid.UUID
-	if req.OwnerID != nil && *req.OwnerID != "" {
-		uid, err := uuid.Parse(*req.OwnerID)
-		if err != nil {
-			return nil, fmt.Errorf("invalid owner_id: %w", err)
-		}
-		ownerID = &uid
+	ownerID, err := parseOptionalID(req.OwnerID, "owner_id")
+	if err != nil {
+		return nil, err
 	}
-
-	var parentAccountID *uuid.UUID
-	if req.ParentAccountID != nil && *req.ParentAccountID != "" {
-		uid, err := uuid.Parse(*req.ParentAccountID)
-		if err != nil {
-			return nil, fmt.Errorf("invalid parent_account_id: %w", err)
-		}
-		parentAccountID = &uid
+	parentID, err := parseOptionalID(req.ParentAccountID, "parent_account_id")
+	if err != nil {
+		return nil, err
 	}
+	if err := validateRefs(db, account.TenantID, ownerID, parentID, &account.ID); err != nil {
+		return nil, err
+	}
+	actor.TenantID = account.TenantID
 
-	if err := validateRefs(db, account.TenantID, ownerID, parentAccountID, &account.ID); err != nil {
+	fields := map[string]string{
+		"name": req.Name, "legal_name": req.LegalName, "registration_number": req.RegistrationNumber, "tax_number": req.TaxNumber,
+		"website": req.Website, "industry": req.Industry, "address": req.Address, "district": req.District,
+		"province": req.Province, "country": req.Country, "phone": req.Phone, "email": req.Email, "notes": req.Notes,
+	}
+	if req.LifecycleStage != "" {
+		fields["lifecycle_stage"] = req.LifecycleStage
+	}
+	parent := ""
+	if parentID != nil {
+		parent = parentID.String()
+	}
+	if _, err := profiles.UpdateCompany(db, actor, account.ID, profiles.UpdateCompanyInput{
+		Fields: fields, ParentID: &parent, ConfirmDuplicate: req.ConfirmCreate,
+		Source: profiles.SourceInput{Type: profiles.SourceManual},
+	}); err != nil {
 		return nil, err
 	}
 
 	tagsJSON := "[]"
 	if len(req.Tags) > 0 {
-		b, err := json.Marshal(req.Tags)
-		if err == nil {
+		if b, err := json.Marshal(req.Tags); err == nil {
 			tagsJSON = string(b)
 		}
 	}
-
-	account.Name = req.Name
-	account.LegalName = req.LegalName
-	account.RegistrationNumber = req.RegistrationNumber
-	account.TaxNumber = req.TaxNumber
-	account.Website = req.Website
-	account.Industry = req.Industry
-	account.SubSector = req.SubSector
-	account.EmployeeCount = req.EmployeeCount
-	account.AnnualRevenue = req.AnnualRevenue
-	if req.LifecycleStage != "" {
-		account.LifecycleStage = req.LifecycleStage
+	upd := map[string]interface{}{
+		"sub_sector": req.SubSector, "employee_count": req.EmployeeCount, "annual_revenue": req.AnnualRevenue,
+		"is_strategic_account": req.IsStrategicAccount, "owner_id": ownerID, "tags": tagsJSON,
 	}
 	if req.StrategicTier != "" {
-		account.StrategicTier = req.StrategicTier
+		upd["strategic_tier"] = req.StrategicTier
 	}
-	account.IsStrategicAccount = req.IsStrategicAccount
-	account.OwnerID = ownerID
-	account.ParentAccountID = parentAccountID
-	account.Address = req.Address
-	account.District = req.District
-	account.Province = req.Province
-	account.Country = req.Country
-	account.Phone = req.Phone
-	account.Email = req.Email
-	account.Tags = tagsJSON
-	account.Notes = req.Notes
 	if req.Status != "" {
-		account.Status = req.Status
+		upd["status"] = req.Status
 	}
-	profiles.RecomputeAccount(account)
-
-	if err := db.Save(account).Error; err != nil {
+	if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).Where("tenant_id = ? AND id = ?", account.TenantID, account.ID).Updates(upd).Error; err != nil {
 		return nil, err
 	}
 
-	db.Preload("Owner").Preload("ParentAccount").First(account, "id = ?", account.ID)
-
+	if err := db.Preload("Owner").Preload("ParentAccount").First(account, "id = ?", account.ID).Error; err != nil {
+		return nil, err
+	}
 	return mapToAccountDTO(account), nil
 }
 
@@ -548,69 +530,54 @@ func contactsOfAccount(db *gorm.DB, accountID uuid.UUID) *gorm.DB {
 		accountID, accountID)
 }
 
-func (s *service) CreateContact(db *gorm.DB, tenantID string, accountID string, req CreateContactRequest) (*ContactDTO, error) {
+func (s *service) CreateContact(db *gorm.DB, actor profiles.Actor, tenantID string, accountID string, req CreateContactRequest) (*ContactDTO, error) {
 	if err := validateContactReq(req); err != nil {
 		return nil, err
 	}
-
 	accUID, err := uuid.Parse(accountID)
 	if err != nil {
 		return nil, fmt.Errorf("invalid account_id: %w", err)
 	}
-
 	if err := db.First(&models.Account{}, "id = ?", accUID).Error; err != nil {
 		return nil, fmt.Errorf("account not found: %w", err)
 	}
+	actor.TenantID = tenantID
 
-	seniority := req.Seniority
-	if seniority == "" {
-		seniority = "STAFF"
-	}
-	buyingRole := req.BuyingRole
-	if buyingRole == "" {
-		buyingRole = "USER"
-	}
-	status := req.Status
-	if status == "" {
-		status = "ACTIVE"
-	}
-
-	contact := &models.Contact{
-		TenantID:    tenantID,
-		AccountID:   &accUID,
-		FirstName:   req.FirstName,
-		LastName:    req.LastName,
-		JobTitle:    req.JobTitle,
-		Department:  req.Department,
-		Email:       req.Email,
-		Phone:       req.Phone,
-		Mobile:      req.Mobile,
-		LinkedInURL: req.LinkedInURL,
-		Seniority:   seniority,
-		BuyingRole:  buyingRole,
-		IsPrimary:   req.IsPrimary,
-		Notes:       req.Notes,
-		Status:      status,
-	}
-
-	profiles.RecomputeContact(contact)
-
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(contact).Error; err != nil {
-			return err
-		}
-		return profiles.EnsureLinkForContact(tx, tenantID, contact.ID, accUID, contact.JobTitle, contact.Department)
-	})
+	res, err := profiles.CreatePerson(db, actor, profiles.PersonInput{
+		FirstName: req.FirstName, LastName: req.LastName, Title: req.JobTitle, Department: req.Department,
+		Seniority: req.Seniority, BuyingRole: req.BuyingRole, Email: req.Email, Phone: req.Phone,
+		LinkedInURL: req.LinkedInURL, Notes: req.Notes, CompanyID: &accUID,
+	}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
 	if err != nil {
 		return nil, err
 	}
-
-	if req.IsPrimary {
-		db.Model(&models.Contact{}).Where("account_id = ? AND id != ?", accUID, contact.ID).Update("is_primary", false)
+	if res.Outcome == profiles.OutcomePossible {
+		return nil, &DuplicateError{Entity: "person", Match: res.Match}
 	}
 
-	db.Preload("Account").First(contact, "id = ?", contact.ID)
+	if res.Outcome == profiles.OutcomeCreated {
+		if strings.TrimSpace(req.Mobile) != "" {
+			if _, err := profiles.UpdatePerson(db, actor, res.ID, profiles.UpdatePersonInput{Fields: map[string]string{"mobile": req.Mobile}, Source: profiles.SourceInput{Type: profiles.SourceManual}}); err != nil {
+				return nil, err
+			}
+		}
+		status := req.Status
+		if status == "" {
+			status = "ACTIVE"
+		}
+		if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).
+			Updates(map[string]interface{}{"is_primary": req.IsPrimary, "status": status}).Error; err != nil {
+			return nil, err
+		}
+		if req.IsPrimary {
+			db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", tenantID, accUID, res.ID).Update("is_primary", false)
+		}
+	}
 
+	contact := &models.Contact{}
+	if err := db.Preload("Account").First(contact, "id = ?", res.ID).Error; err != nil {
+		return nil, err
+	}
 	return mapToContactDTO(contact), nil
 }
 
@@ -645,56 +612,55 @@ func (s *service) ListContacts(db *gorm.DB, accountID string) ([]*ContactDTO, er
 	return results, nil
 }
 
-func (s *service) UpdateContact(db *gorm.DB, id string, req CreateContactRequest) (*ContactDTO, error) {
+func (s *service) UpdateContact(db *gorm.DB, actor profiles.Actor, id string, req CreateContactRequest) (*ContactDTO, error) {
 	if err := validateContactReq(req); err != nil {
 		return nil, err
 	}
-
 	contact := &models.Contact{}
 	if err := db.First(contact, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
+	actor.TenantID = contact.TenantID
 
-	contact.FirstName = req.FirstName
-	contact.LastName = req.LastName
-	contact.JobTitle = req.JobTitle
-	contact.Department = req.Department
-	contact.Email = req.Email
-	contact.Phone = req.Phone
-	contact.Mobile = req.Mobile
-	contact.LinkedInURL = req.LinkedInURL
+	fields := map[string]string{
+		"first_name": req.FirstName, "last_name": req.LastName, "title": req.JobTitle, "department": req.Department,
+		"email": req.Email, "phone": req.Phone, "mobile": req.Mobile, "linkedin_url": req.LinkedInURL, "notes": req.Notes,
+	}
 	if req.Seniority != "" {
-		contact.Seniority = req.Seniority
+		fields["seniority"] = req.Seniority
 	}
 	if req.BuyingRole != "" {
-		contact.BuyingRole = req.BuyingRole
+		fields["buying_role"] = req.BuyingRole
 	}
-	contact.IsPrimary = req.IsPrimary
-	contact.Notes = req.Notes
-	if req.Status != "" {
-		contact.Status = req.Status
+	if _, err := profiles.UpdatePerson(db, actor, contact.ID, profiles.UpdatePersonInput{
+		Fields: fields, ConfirmDuplicate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual},
+	}); err != nil {
+		return nil, err
 	}
-	profiles.RecomputeContact(contact)
 
+	upd := map[string]interface{}{"is_primary": req.IsPrimary}
+	if req.Status != "" {
+		upd["status"] = req.Status
+	}
 	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Save(contact).Error; err != nil {
+		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", contact.TenantID, contact.ID).Updates(upd).Error; err != nil {
 			return err
 		}
 		if contact.AccountID != nil {
-			return profiles.EnsureLinkForContact(tx, contact.TenantID, contact.ID, *contact.AccountID, contact.JobTitle, contact.Department)
+			return profiles.EnsureLinkForContact(tx, contact.TenantID, contact.ID, *contact.AccountID, req.JobTitle, req.Department)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-
 	if req.IsPrimary && contact.AccountID != nil {
-		db.Model(&models.Contact{}).Where("account_id = ? AND id != ?", *contact.AccountID, contact.ID).Update("is_primary", false)
+		db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", contact.TenantID, *contact.AccountID, contact.ID).Update("is_primary", false)
 	}
 
-	db.Preload("Account").First(contact, "id = ?", contact.ID)
-
+	if err := db.Preload("Account").First(contact, "id = ?", contact.ID).Error; err != nil {
+		return nil, err
+	}
 	return mapToContactDTO(contact), nil
 }
 

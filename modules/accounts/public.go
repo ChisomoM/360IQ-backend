@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"backend/global"
+	"backend/modules/profiles"
 
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
@@ -9,15 +10,15 @@ import (
 
 // Service defines the public interface for Accounts, Contacts, and Business Units operations.
 type Service interface {
-	CreateAccount(db *gorm.DB, tenantID string, req CreateAccountRequest) (*AccountDTO, error)
+	CreateAccount(db *gorm.DB, actor profiles.Actor, tenantID string, req CreateAccountRequest) (*AccountDTO, error)
 	GetAccount(db *gorm.DB, id string) (*AccountDTO, error)
 	ListAccounts(db *gorm.DB, search, lifecycleStage, industry, ownerID string, page, pageSize int, searchSensitive bool) ([]*AccountDTO, int64, error)
-	UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest) (*AccountDTO, error)
+	UpdateAccount(db *gorm.DB, actor profiles.Actor, id string, req CreateAccountRequest) (*AccountDTO, error)
 	DeleteAccount(db *gorm.DB, id string) error
 
-	CreateContact(db *gorm.DB, tenantID string, accountID string, req CreateContactRequest) (*ContactDTO, error)
+	CreateContact(db *gorm.DB, actor profiles.Actor, tenantID string, accountID string, req CreateContactRequest) (*ContactDTO, error)
 	ListContacts(db *gorm.DB, accountID string) ([]*ContactDTO, error)
-	UpdateContact(db *gorm.DB, id string, req CreateContactRequest) (*ContactDTO, error)
+	UpdateContact(db *gorm.DB, actor profiles.Actor, id string, req CreateContactRequest) (*ContactDTO, error)
 	DeleteContact(db *gorm.DB, id string) error
 
 	CreateBusinessUnit(db *gorm.DB, tenantID string, accountID string, req CreateBusinessUnitRequest) (*BusinessUnitDTO, error)

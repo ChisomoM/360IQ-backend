@@ -63,6 +63,8 @@ type CreateAccountRequest struct {
 	Tags               []string `json:"tags"`
 	Notes              string   `json:"notes"`
 	Status             string   `json:"status"` // ACTIVE | INACTIVE
+	// ConfirmCreate saves even when the company looks like an existing one (or reuses an email, phone or domain another has).
+	ConfirmCreate bool `json:"confirm_create"`
 }
 
 // ContactDTO represents a person associated with a B2B business Account.
@@ -80,7 +82,7 @@ type ContactDTO struct {
 	Phone       string    `json:"phone"`
 	Mobile      string    `json:"mobile"`
 	LinkedInURL string    `json:"linkedin_url"`
-	Seniority   string    `json:"seniority"`  // C_LEVEL | VP | DIRECTOR | MANAGER | STAFF
+	Seniority   string    `json:"seniority"`   // C_LEVEL | VP | DIRECTOR | MANAGER | STAFF
 	BuyingRole  string    `json:"buying_role"` // DECISION_MAKER | ECONOMIC_BUYER | CHAMPION | INFLUENCER | GATEKEEPER | USER
 	IsPrimary   bool      `json:"is_primary"`
 	Notes       string    `json:"notes"`
@@ -102,6 +104,8 @@ type CreateContactRequest struct {
 	IsPrimary   bool   `json:"is_primary"`
 	Notes       string `json:"notes"`
 	Status      string `json:"status"`
+	// ConfirmCreate saves even when the person looks like an existing one.
+	ConfirmCreate bool `json:"confirm_create"`
 }
 
 // BusinessUnitDTO represents an internal segment of a large customer Account.
