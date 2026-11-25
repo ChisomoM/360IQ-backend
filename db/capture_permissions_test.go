@@ -53,3 +53,28 @@ func TestEnsureCapturePermissionsForExistingAndNewTenants(t *testing.T) {
 		t.Error("grants must not leak across tenants")
 	}
 }
+
+// M11: a permission revoked by an admin is not granted again on the next start.
+func TestCapturePermissionsGrantedOnceAndRevocationSticks(t *testing.T) {
+	db := testdb.NewBase(t)
+	for _, slug := range []string{"admin", "user"} {
+		if err := db.Create(&models.Role{TenantID: "t-once", Slug: slug, Name: slug, IsSystem: true}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := EnsureCapturePermissionsAllTenants(db); err != nil {
+		t.Fatal(err)
+	}
+	if !roleHas(t, db, "t-once", "user", "capture.review") {
+		t.Fatal("first start grants it")
+	}
+	if err := db.Exec(`DELETE FROM role_permissions WHERE tenant_id = ? AND permission_id IN (SELECT id FROM permissions WHERE tenant_id = ? AND code = 'capture.review')`, "t-once", "t-once").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureCapturePermissionsAllTenants(db); err != nil {
+		t.Fatal(err)
+	}
+	if roleHas(t, db, "t-once", "user", "capture.review") {
+		t.Error("a revoked permission came back on restart")
+	}
+}
