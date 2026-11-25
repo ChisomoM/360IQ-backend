@@ -35,6 +35,13 @@ func TestOnboardTenantOnProductionMigratedSchema(t *testing.T) {
 	if err := svc.OnboardTenant("Onboard Co", tenant, "company", "", "", "", "", "", ""); err != nil {
 		t.Fatalf("OnboardTenant: %v", err)
 	}
+	// ONB6: direct provisioning by the platform admin is immediately ACTIVE
+	var state, status string
+	gdb.Raw("SELECT state FROM onboarding_requests WHERE tenant_id = ?", tenant).Scan(&state)
+	gdb.Raw("SELECT status FROM tenants WHERE id::text = ?", tenant).Scan(&status)
+	if state != "ACTIVE" || status != "active" {
+		t.Errorf("direct provisioning must be ACTIVE, got %s / %s", state, status)
+	}
 	for _, code := range []string{"profiles.view", "profiles.manage", "capture.create", "capture.review"} {
 		var n int64
 		gdb.Raw(`SELECT COUNT(*) FROM role_permissions rp JOIN roles r ON r.id = rp.role_id JOIN permissions p ON p.id = rp.permission_id
