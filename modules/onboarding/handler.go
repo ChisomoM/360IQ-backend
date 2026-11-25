@@ -159,7 +159,7 @@ func (h *handler) DownloadDocument(c echo.Context) error {
 		return c.JSON(http.StatusForbidden, response.Error(err.Error()))
 	}
 
-	return c.Blob(http.StatusOK, "application/octet-stream", data)
+	return sendDocument(c, object, data)
 }
 
 func (h *handler) AdminList(c echo.Context) error {
@@ -312,7 +312,7 @@ func (h *handler) AdminDownloadDocument(c echo.Context) error {
 		return c.JSON(http.StatusForbidden, response.Error(err.Error()))
 	}
 
-	return c.Blob(http.StatusOK, "application/octet-stream", data)
+	return sendDocument(c, object, data)
 }
 
 // PreviewInvitation runs on a public route: no JWT or TenantMiddleware, so the
@@ -345,4 +345,25 @@ func (h *handler) ClaimInvitation(c echo.Context) error {
 	}
 
 	return c.JSON(http.StatusOK, response.SuccessWithMessage("Account claimed and configured successfully", nil))
+}
+
+// sendDocument serves an uploaded company document as a download only: it is never rendered by the
+// browser, so a hostile file cannot run in the application's origin.
+func sendDocument(c echo.Context, object string, data []byte) error {
+	name := object
+	if i := strings.LastIndex(name, "/"); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.Map(func(r rune) rune {
+		if r < 32 || r == '"' || r == '\\' || r == '/' || r > 126 {
+			return '_'
+		}
+		return r
+	}, name)
+	h := c.Response().Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Disposition", `attachment; filename="`+name+`"`)
+	h.Set("Cache-Control", "private, no-store")
+	h.Set("Content-Security-Policy", "default-src 'none'; sandbox")
+	return c.Blob(http.StatusOK, "application/octet-stream", data)
 }
