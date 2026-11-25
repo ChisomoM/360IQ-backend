@@ -54,12 +54,7 @@ func grantProfilePermissions(db *gorm.DB, tenantID string) error {
 	}
 	for slug, codes := range profileRoleGrants {
 		for _, code := range codes {
-			if err := db.Exec(`INSERT INTO role_permissions (role_id, permission_id, tenant_id)
-				SELECT r.id, p.id, r.tenant_id FROM roles r
-				JOIN permissions p ON p.tenant_id = r.tenant_id AND p.code = ? AND p.deleted_at IS NULL
-				WHERE r.tenant_id = ? AND r.slug = ? AND r.is_system = true AND r.deleted_at IS NULL
-				AND NOT EXISTS (SELECT 1 FROM role_permissions rp WHERE rp.role_id = r.id AND rp.permission_id = p.id)`,
-				code, tenantID, slug).Error; err != nil {
+			if err := grantToRole(db, tenantID, slug, code); err != nil {
 				return err
 			}
 		}

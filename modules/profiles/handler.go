@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"backend/models"
@@ -21,6 +23,53 @@ import (
 // middleware (profiles.view / manage / merge); view_sensitive is checked here
 // and only decides whether values are masked.
 type Handler struct{}
+
+// Duplicate checks are limited per user: a loop of checks is how someone would
+// probe for names, emails or phone numbers.
+const (
+	dupCheckLimit  = 30
+	dupCheckWindow = time.Minute
+)
+
+var dupChecks = struct {
+	sync.Mutex
+	at map[uuid.UUID][]time.Time
+}{at: map[uuid.UUID][]time.Time{}}
+
+// allowDupCheck records a check and reports whether the user is within the limit.
+func AllowDupCheck(user uuid.UUID, now time.Time) bool {
+	dupChecks.Lock()
+	defer dupChecks.Unlock()
+	recent := dupChecks.at[user][:0]
+	for _, t := range dupChecks.at[user] {
+		if now.Sub(t) < dupCheckWindow {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= dupCheckLimit {
+		dupChecks.at[user] = recent
+		return false
+	}
+	dupChecks.at[user] = append(recent, now)
+	return true
+}
+
+// auditDupCheck records that a check ran: which kind, which parts were supplied
+// and how many candidates came back. Never the values.
+func auditDupCheck(db *gorm.DB, actor Actor, entity string, supplied []string, found int) {
+	_ = audit(db, actor, "PROFILE_DUPLICATE_CHECK", "profiles", actor.UserID, map[string]interface{}{"entity_type": entity, "supplied": supplied, "candidates": found})
+}
+
+func supplied(pairs map[string]string) []string {
+	out := []string{}
+	for k, v := range pairs {
+		if strings.TrimSpace(v) != "" {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 // NewHandler returns the profiles HTTP handler.
 func NewHandler() *Handler { return &Handler{} }
@@ -221,10 +270,14 @@ func (h *Handler) CheckPersonDuplicates(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
+	if !AllowDupCheck(actor.UserID, time.Now()) {
+		return c.JSON(http.StatusTooManyRequests, response.Error("Too many duplicate checks. Wait a minute and try again."))
+	}
 	res, err := MatchPerson(db, actor.TenantID, PersonMatchInput{FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID, Masked: actor.Masked()})
 	if err != nil {
 		return fail(c, err)
 	}
+	auditDupCheck(db, actor, EntityPerson, supplied(map[string]string{"name": in.FirstName + in.LastName, "email": in.Email, "phone": in.Phone}), len(res.Candidates))
 	return c.JSON(http.StatusOK, response.Success(res.MaskedForViewer(actor)))
 }
 
@@ -626,10 +679,14 @@ func (h *Handler) CheckCompanyDuplicates(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return badRequest(c, "Invalid request body")
 	}
+	if !AllowDupCheck(actor.UserID, time.Now()) {
+		return c.JSON(http.StatusTooManyRequests, response.Error("Too many duplicate checks. Wait a minute and try again."))
+	}
 	res, err := MatchCompany(db, actor.TenantID, CompanyMatchInput{Name: req.Name, Website: req.Website, Domain: req.Domain, Email: req.Email, Phone: req.Phone, Aliases: req.Aliases, Masked: actor.Masked()})
 	if err != nil {
 		return fail(c, err)
 	}
+	auditDupCheck(db, actor, EntityCompany, supplied(map[string]string{"name": req.Name, "website": req.Website, "domain": req.Domain, "email": req.Email, "phone": req.Phone}), len(res.Candidates))
 	return c.JSON(http.StatusOK, response.Success(res.MaskedForViewer(actor)))
 }
 

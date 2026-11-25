@@ -114,3 +114,37 @@ func User(t *testing.T, db *gorm.DB, tenantID, roleSlug string) models.User {
 	}
 	return u
 }
+
+// OpenProduction is Open with the settings production uses when it connects:
+// foreign key constraints are not created by AutoMigrate. Run db.MigrateDB (or
+// RunMigrations) and the module migrations on it to get the real schema.
+func OpenProduction(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := URL(t)
+	root, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	schema := "t_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:16]
+	if err := root.Exec("CREATE SCHEMA " + schema).Error; err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	sep := "?"
+	if strings.Contains(dsn, "?") {
+		sep = "&"
+	}
+	db, err := gorm.Open(postgres.Open(dsn+sep+"search_path="+schema), &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+	if err != nil {
+		t.Fatalf("connect to schema: %v", err)
+	}
+	sqlDB, _ := db.DB()
+	sqlDB.SetMaxOpenConns(20)
+	t.Cleanup(func() {
+		sqlDB.Close()
+		root.Exec("DROP SCHEMA " + schema + " CASCADE")
+		if r, err := root.DB(); err == nil {
+			r.Close()
+		}
+	})
+	return db
+}

@@ -3,6 +3,7 @@ package profiles_test
 import (
 	"fmt"
 	"testing"
+	"time"
 
 	"backend/models"
 	"backend/modules/profiles"
@@ -202,5 +203,26 @@ func TestUndoBlockedByNewerProvenanceOnSurvivor(t *testing.T) {
 	id, _ := uuid.Parse(merge.ID)
 	if _, err := profiles.UndoMerge(db, a, id); err == nil {
 		t.Fatal("undo must be refused")
+	}
+}
+
+// H5: duplicate checks are rate limited.
+func TestDuplicateCheckRateLimit(t *testing.T) {
+	u := uuid.New()
+	now := time.Now()
+	allowed := 0
+	for i := 0; i < 100; i++ {
+		if profiles.AllowDupCheck(u, now) {
+			allowed++
+		}
+	}
+	if allowed != 30 {
+		t.Errorf("allowed %d checks in a minute, want 30", allowed)
+	}
+	if !profiles.AllowDupCheck(u, now.Add(2*time.Minute)) {
+		t.Error("the window must reopen")
+	}
+	if !profiles.AllowDupCheck(uuid.New(), now) {
+		t.Error("limits are per user")
 	}
 }
