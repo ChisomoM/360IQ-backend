@@ -25,6 +25,7 @@ type FieldView struct {
 	Origin     string   `json:"origin"`    // "said at 0:12", "card, top line"
 	AtSeconds  *float64 `json:"at_seconds,omitempty"`
 	Warning    string   `json:"warning,omitempty"`
+	Protected  bool     `json:"protected,omitempty"`
 	Source     string   `json:"source"`             // always "AI": these values came from the model
 	Existing   string   `json:"existing,omitempty"` // the value the chosen existing record already has
 }
@@ -166,7 +167,7 @@ func (s *Service) View(db *gorm.DB, actor profiles.Actor, c *models.Capture, per
 		spec := fieldByKey[f.Key]
 		fv := FieldView{
 			ID: f.ID, Key: f.Key, Label: spec.Label, Entity: spec.Entity, Value: f.Value, Confidence: f.Confidence,
-			Uncertain: f.Confidence < UncertainBelow || f.Warning != "", Origin: f.Origin, AtSeconds: f.AtSeconds, Warning: f.Warning, Source: "AI",
+			Uncertain: f.Confidence < UncertainBelow || f.Warning != "", Origin: f.Origin, AtSeconds: f.AtSeconds, Warning: f.Warning, Protected: f.Protected, Source: "AI",
 		}
 		if !raw {
 			fv.Value = MaskedValue(f.Key, f.Value)

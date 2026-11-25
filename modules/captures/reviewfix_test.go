@@ -246,3 +246,30 @@ func TestMergeMovesSignalsAndCaptureRefsAndUndoRestores(t *testing.T) {
 		t.Errorf("undo must give the capture back, got %d", n)
 	}
 }
+
+// M9: a flagged value is never saved, even as a suggestion, unless the reviewer acts on it.
+func TestUntouchedProtectedValueIsNeverStored(t *testing.T) {
+	e := newEnv(t)
+	e.ai.Text = func(string) (string, error) {
+		return `{"fields":[
+		 {"key":"person_first_name","value":"Chipo","confidence":0.9},{"key":"person_last_name","value":"Banda","confidence":0.9},
+		 {"key":"need","value":"Is a devout Muslim and needs prayer rooms","confidence":0.95}]}`, nil
+	}
+	c := e.note(e.admin, "met Chipo")
+	v := e.svc.View(e.db, e.admin, c, nil, nil)
+	d := captures.Draft{Person: captures.EntityChoice{Action: "create"}, Company: captures.EntityChoice{Action: "skip"}}
+	for _, f := range v.Fields {
+		if f.Key == "person_first_name" || f.Key == "person_last_name" {
+			d.Fields = append(d.Fields, captures.DraftField{ID: f.ID, Action: "accept"})
+		}
+		if f.Key == "need" && !f.Protected {
+			t.Fatal("the need must be flagged")
+		}
+	}
+	if _, err := e.svc.Confirm(e.db, e.admin, c.ID, d); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(&models.ProfileFieldValue{}, "field = 'stated_needs'"); n != 0 {
+		t.Errorf("a flagged value was stored without a decision (%d rows)", n)
+	}
+}

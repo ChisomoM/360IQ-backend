@@ -80,6 +80,7 @@ type item struct {
 	Overwrite bool
 	Skip      bool
 	Done      bool
+	Protected bool // flagged as a possible protected category
 }
 
 // Confirm saves a reviewed capture. It runs in one transaction under a row lock
@@ -243,7 +244,7 @@ func buildItems(c *models.Capture, in Draft) ([]*item, error) {
 	for _, f := range ext.Fields {
 		spec := fieldByKey[f.Key]
 		conf := f.Confidence
-		it := &item{ID: f.ID, Spec: spec, Value: f.Value, Conf: &conf, Origin: f.Origin}
+		it := &item{ID: f.ID, Spec: spec, Value: f.Value, Conf: &conf, Origin: f.Origin, Protected: f.Protected}
 		if d, ok := decisions[f.ID]; ok {
 			switch d.Action {
 			case "reject":
@@ -545,7 +546,7 @@ func (e *engine) applyRemaining() error {
 			continue
 		}
 		if !it.Confirmed {
-			if it.Conf != nil && *it.Conf >= 0.5 {
+			if it.Conf != nil && *it.Conf >= 0.5 && !it.Protected {
 				suggestions = append(suggestions, it)
 			}
 			continue

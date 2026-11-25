@@ -35,6 +35,7 @@ type ExtractedField struct {
 	Origin     string   `json:"origin"`
 	AtSeconds  *float64 `json:"at_seconds,omitempty"`
 	Warning    string   `json:"warning,omitempty"`
+	Protected  bool     `json:"protected,omitempty"` // may name a protected category: needs a person's decision
 }
 
 // Extraction is what the AI proposed for a capture.
@@ -76,6 +77,8 @@ type rawField struct {
 	Region     *string  `json:"region"`
 }
 
+const protectedWarning = "This may mention a protected category (health, religion, politics, ethnicity, gender or similar). Keep it only if it is a business fact about the company or its needs. Do not keep personal details about a person."
+
 // ParseExtraction validates the model's answer for a capture of the given method.
 //
 // The shape is strict: a JSON object whose "fields" is an array of objects with a
@@ -114,14 +117,15 @@ func ParseExtraction(raw, method string, maxSeconds float64) (*Extraction, error
 			out.Dropped++
 			continue
 		}
-		if spec.Entity == entLead || spec.Text {
-			if containsSensitiveTopic(val) {
-				out.Dropped++
-				out.Withheld = true
-				continue
-			}
-		}
 		f := ExtractedField{Key: spec.Key, Value: val, Confidence: round2(conf)}
+		// Free text that mentions a protected category is flagged for a person to judge, not dropped:
+		// "diagnostic imaging machines" or "Catholic Relief Services wants 20 laptops" are business facts.
+		// A flagged value starts unconfirmed and is never stored unless the reviewer accepts or edits it.
+		if (spec.Entity == entLead || spec.Text || spec.Key == "person_title") && containsSensitiveTopic(val) {
+			f.Protected = true
+			f.Warning = protectedWarning
+			out.Withheld = true
+		}
 		switch method {
 		case MethodCard:
 			f.Origin = "card"

@@ -73,24 +73,50 @@ func TestParseExtractionRejectsNonJSONAndEmptyValid(t *testing.T) {
 	}
 }
 
-func TestParseExtractionDropsProtectedCategories(t *testing.T) {
+func TestParseExtractionFlagsProtectedCategoriesForReview(t *testing.T) {
 	raw := `{"fields":[
 	 {"key":"need","value":"Wants solar pumps for the church hall because he is Muslim","confidence":0.9},
 	 {"key":"note","value":"Has diabetes and is a ruling party member","confidence":0.9},
 	 {"key":"next_step","value":"Send quote Monday","confidence":0.9},
 	 {"key":"gender","value":"male","confidence":0.9},
-	 {"key":"race","value":"x","confidence":0.9},
-	 {"key":"timeline","value":"before the political rally","confidence":0.9}
+	 {"key":"timeline","value":"before the political rally","confidence":0.9},
+	 {"key":"person_title","value":"Diabetes Educator","confidence":0.9},
+	 {"key":"person_last_name","value":"Church","confidence":0.9}
 	]}`
 	ext, err := ParseExtraction(raw, MethodNote, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(ext.Fields) != 1 || ext.Fields[0].Key != "next_step" {
-		t.Fatalf("only the harmless next step should remain: %+v", ext.Fields)
+	by := map[string]ExtractedField{}
+	for _, f := range ext.Fields {
+		by[f.Key] = f
 	}
-	if !ext.Withheld || ext.Dropped != 5 {
-		t.Errorf("withheld=%v dropped=%d", ext.Withheld, ext.Dropped)
+	for _, k := range []string{"need", "note", "timeline", "person_title"} {
+		if !by[k].Protected || by[k].Warning == "" {
+			t.Errorf("%s must be flagged for review, not dropped: %+v", k, by[k])
+		}
+	}
+	if by["next_step"].Protected || by["person_last_name"].Protected {
+		t.Error("harmless values and names are not flagged")
+	}
+	if !ext.Withheld || ext.Dropped != 1 {
+		t.Errorf("withheld=%v dropped=%d (only the unknown key is dropped)", ext.Withheld, ext.Dropped)
+	}
+}
+
+// M9: business facts that mention a protected word survive, and an extraction that is all flagged does not fail.
+func TestParseExtractionKeepsBusinessFactsAndAllFlaggedDoesNotFail(t *testing.T) {
+	raw := `{"fields":[
+	 {"key":"need","value":"Diagnostic imaging machines for the clinic","confidence":0.9},
+	 {"key":"note","value":"Catholic Relief Services wants 20 laptops","confidence":0.9}]}`
+	ext, err := ParseExtraction(raw, MethodNote, 0)
+	if err != nil || len(ext.Fields) != 2 {
+		t.Fatalf("both business facts must survive for review: %v %+v", err, ext)
+	}
+	for _, f := range ext.Fields {
+		if !f.Protected {
+			t.Errorf("%q should carry a review flag", f.Value)
+		}
 	}
 }
 
