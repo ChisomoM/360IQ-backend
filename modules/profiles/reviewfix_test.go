@@ -374,3 +374,52 @@ func TestLinkDatesCannotBeInTheFuture(t *testing.T) {
 		t.Errorf("future end: %v", err)
 	}
 }
+
+// M14: mobile, parent company, link titles and appended merge text all get provenance.
+func TestProvenanceForMobileParentLinkTitleAndMergedText(t *testing.T) {
+	db := setup(t)
+	a := actorFor(t, db, tenantA, true)
+	co := mkCompany(t, db, a, "Child Co", "")
+	parent := mkCompany(t, db, a, "Parent Co", "")
+	p := mkPerson(t, db, a, "Prov", "Person", "", "", nil)
+	if _, err := profiles.UpdatePerson(db, a, p, profiles.UpdatePersonInput{Fields: map[string]string{"mobile": "0966111222"}}); err != nil {
+		t.Fatal(err)
+	}
+	pid := parent.String()
+	if _, err := profiles.UpdateCompany(db, a, co, profiles.UpdateCompanyInput{ParentID: &pid}); err != nil {
+		t.Fatal(err)
+	}
+	title := "Buyer"
+	if _, err := profiles.AddLink(db, a, profiles.LinkInput{ContactID: p, AccountID: co, Title: title}); err != nil {
+		t.Fatal(err)
+	}
+	has := func(entity string, id uuid.UUID, like string) bool {
+		var n int64
+		db.Model(&models.ProfileFieldValue{}).Where("entity_type = ? AND entity_id = ? AND field LIKE ?", entity, id, like).Count(&n)
+		return n > 0
+	}
+	if !has(profiles.EntityPerson, p, "mobile") || !has(profiles.EntityCompany, co, "parent_id") || !has(profiles.EntityPerson, p, "link_title:%") {
+		t.Error("mobile, parent and link title need provenance rows")
+	}
+	s := mkPerson(t, db, a, "Merge", "Surv", "", "", nil)
+	m := mkPerson(t, db, a, "Merge", "Gone", "", "", nil)
+	profiles.UpdatePerson(db, a, s, profiles.UpdatePersonInput{Fields: map[string]string{"notes": "survivor note"}})
+	profiles.UpdatePerson(db, a, m, profiles.UpdatePersonInput{Fields: map[string]string{"notes": "merged note"}})
+	merge, err := profiles.MergePeople(db, a, s, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var row models.ProfileFieldValue
+	if err := db.Where("entity_id = ? AND field = 'notes' AND is_current", s).First(&row).Error; err != nil || row.SourceType != profiles.SourceMerge || !strings.Contains(row.Value, "merged note") {
+		t.Fatalf("appended text needs a MERGE provenance row: %+v %v", row, err)
+	}
+	id, _ := uuid.Parse(merge.ID)
+	if _, err := profiles.UndoMerge(db, a, id); err != nil {
+		t.Fatalf("undo must still work: %v", err)
+	}
+	var n int64
+	db.Model(&models.ProfileFieldValue{}).Where("source_type = ?", profiles.SourceMerge).Count(&n)
+	if n != 0 {
+		t.Error("undo must remove the merge's provenance rows")
+	}
+}

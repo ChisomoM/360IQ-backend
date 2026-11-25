@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"time"
 	"fmt"
 	"encoding/json"
 	"strings"
@@ -264,6 +265,13 @@ func UpdateCompany(db *gorm.DB, actor Actor, id uuid.UUID, in UpdateCompanyInput
 				return err
 			}
 			names = append(names, "parent")
+			pv := ""
+			if parent != nil {
+				pv = parent.String()
+			}
+			if _, err := recordProvenance(tx, actor, EntityCompany, id, "parent_id", pv, SourceManual, "", time.Now()); err != nil {
+				return err
+			}
 		}
 		if len(names) == 0 {
 			return nil

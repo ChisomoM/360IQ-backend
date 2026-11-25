@@ -45,6 +45,7 @@ type MergeSnapshot struct {
 	MergedAfter  string          `json:"merged_after"`        // merged row updated_at after the merge
 	Changes      []RowChange     `json:"changes"`
 	Created      []string        `json:"created_interaction_ids"`
+	CreatedFV    []string        `json:"created_field_value_ids,omitempty"` // provenance rows the merge wrote
 	Counts       map[string]int  `json:"counts"`
 }
 
@@ -412,6 +413,16 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 	if err := nowTx.Save(s).Error; err != nil {
 		return nil, err
 	}
+	var createdFV []string
+	for field, val := range map[string]string{"stated_needs": s.StatedNeeds, "commitments": s.Commitments, "notes": s.Notes, "interests": s.Interests} {
+		if filled[field] {
+			id, err := recordProvenance(tx, actor, EntityPerson, sID, field, val, SourceMerge, mID.String(), now)
+			if err != nil {
+				return nil, err
+			}
+			createdFV = append(createdFV, id.String())
+		}
+	}
 
 	// move related rows
 	counts := map[string]int{}
@@ -463,7 +474,7 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 	if err != nil {
 		return nil, err
 	}
-	return finishMerge(tx, actor, EntityPerson, sID, mID, sBefore, mBefore, before, scopes, counts, []string{row.ID.String()}, now)
+	return finishMerge(tx, actor, EntityPerson, sID, mID, sBefore, mBefore, before, scopes, counts, []string{row.ID.String()}, createdFV, now)
 }
 
 func filledList(filled map[string]bool) []string {
@@ -506,7 +517,7 @@ func demoteDuplicateCurrents(tx *gorm.DB, tenantID, entityType string, sID, mID 
 }
 
 func finishMerge(tx *gorm.DB, actor Actor, entityType string, sID, mID uuid.UUID, sBefore, mBefore string,
-	before []captured, scopes []scope, counts map[string]int, created []string, now time.Time) (*models.ProfileMerge, error) {
+	before []captured, scopes []scope, counts map[string]int, created, createdFV []string, now time.Time) (*models.ProfileMerge, error) {
 	after, err := captureAll(tx, scopes)
 	if err != nil {
 		return nil, err
@@ -517,7 +528,7 @@ func finishMerge(tx *gorm.DB, actor Actor, entityType string, sID, mID uuid.UUID
 	}
 	snap := MergeSnapshot{
 		Version: 2, EntityType: entityType, Survivor: json.RawMessage(sBefore), Merged: json.RawMessage(mBefore),
-		Changes: diffChanges(before, after), Created: created, Counts: counts,
+		Changes: diffChanges(before, after), Created: created, CreatedFV: createdFV, Counts: counts,
 	}
 	var herr error
 	snap.Version, snap.HashCols = 2, jsonKeys(sBefore)
@@ -723,6 +734,16 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 	if err := nowTx.Save(s).Error; err != nil {
 		return nil, err
 	}
+	var createdFV []string
+	for field, val := range map[string]string{"notes": s.Notes, "background_notes": s.BackgroundNotes, "reputation_notes": s.ReputationNotes, "aliases": s.Aliases, "sites": s.Sites} {
+		if filled[field] {
+			id, err := recordProvenance(tx, actor, EntityCompany, sID, field, val, SourceMerge, mID.String(), now)
+			if err != nil {
+				return nil, err
+			}
+			createdFV = append(createdFV, id.String())
+		}
+	}
 
 	counts := map[string]int{}
 	run := func(key string, r *gorm.DB) error {
@@ -790,7 +811,7 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 	if err != nil {
 		return nil, err
 	}
-	return finishMerge(tx, actor, EntityCompany, sID, mID, sBefore, mBefore, before, scopes, counts, []string{row.ID.String()}, now)
+	return finishMerge(tx, actor, EntityCompany, sID, mID, sBefore, mBefore, before, scopes, counts, []string{row.ID.String()}, createdFV, now)
 }
 
 // ---- undo ----
@@ -833,6 +854,11 @@ func UndoMerge(db *gorm.DB, actor Actor, mergeID uuid.UUID) (*MergeDTO, error) {
 		}
 		for _, ch := range snap.Changes {
 			if err := restoreRow(tx, actor.TenantID, ch); err != nil {
+				return err
+			}
+		}
+		if len(snap.CreatedFV) > 0 {
+			if err := clean(tx).Unscoped().Where("tenant_id = ? AND id IN ?", actor.TenantID, snap.CreatedFV).Delete(&models.ProfileFieldValue{}).Error; err != nil {
 				return err
 			}
 		}

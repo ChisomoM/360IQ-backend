@@ -76,6 +76,7 @@ var personFields = map[string]personField{
 	"buying_role":       {ptr: func(c *models.Contact) *string { return &c.BuyingRole }, validate: enumCheck("buying role", BuyingRoleValues)},
 	"email":             {ptr: func(c *models.Contact) *string { return &c.Email }, validate: emailCheck},
 	"phone":             {ptr: func(c *models.Contact) *string { return &c.Phone }, validate: phoneCheck},
+	"mobile":            {ptr: func(c *models.Contact) *string { return &c.Mobile }, validate: phoneCheck},
 	"linkedin_url":      {ptr: func(c *models.Contact) *string { return &c.LinkedInURL }},
 	"preferred_channel": {ptr: func(c *models.Contact) *string { return &c.PreferredChannel }, validate: enumCheck("preferred channel", PreferredChannels)},
 	"consent_status":    {ptr: func(c *models.Contact) *string { return &c.ConsentStatus }, validate: enumCheck("consent status", ConsentValues)},
@@ -402,4 +403,28 @@ func CurrentIsAI(tx *gorm.DB, tenantID, entityType string, entityID uuid.UUID, f
 		Where("tenant_id = ? AND entity_type = ? AND entity_id = ? AND field = ? AND is_current AND status = ?", tenantID, entityType, entityID, field, StatusAISuggested).
 		Count(&n)
 	return n > 0
+}
+
+// recordProvenance stores a confirmed provenance row for a change made outside
+// SaveFieldValue (a merge appending text, a parent company, a link title), so the
+// value is not left looking like unattributed legacy data. It makes the row the
+// current one for the field and returns its id.
+func recordProvenance(tx *gorm.DB, actor Actor, entityType string, entityID uuid.UUID, field, value, sourceType, sourceRef string, at time.Time) (uuid.UUID, error) {
+	if err := clearCurrent(tx, actor.TenantID, entityType, entityID, field); err != nil {
+		return uuid.Nil, err
+	}
+	row := models.ProfileFieldValue{
+		TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
+		EntityType:      entityType, EntityID: entityID, Field: field, Value: value,
+		SourceType: sourceType, SourceRef: sourceRef, Status: StatusConfirmed, Confidence: 1, IsCurrent: true,
+	}
+	row.CreatedAt, row.UpdatedAt = at, at
+	if actor.UserID != uuid.Nil {
+		u := actor.UserID
+		row.AddedBy = &u
+	}
+	if err := clean(tx).Create(&row).Error; err != nil {
+		return uuid.Nil, err
+	}
+	return row.ID, nil
 }

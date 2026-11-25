@@ -317,6 +317,11 @@ func addLinkTx(tx *gorm.DB, actor Actor, in LinkInput) (*models.PersonCompanyLin
 	if err := syncPrimary(tx, actor.TenantID, in.ContactID); err != nil {
 		return nil, err
 	}
+	if strings.TrimSpace(l.Title) != "" {
+		if _, err := recordProvenance(tx, actor, EntityPerson, l.ContactID, "link_title:"+l.ID.String(), l.Title, SourceManual, l.ID.String(), time.Now()); err != nil {
+			return nil, err
+		}
+	}
 	return &l, nil
 }
 
@@ -466,6 +471,11 @@ func UpdateLink(db *gorm.DB, actor Actor, linkID uuid.UUID, in UpdateLinkInput) 
 		}
 		if err := clean(tx).Save(&out).Error; err != nil {
 			return err
+		}
+		if in.Title != nil && strings.TrimSpace(out.Title) != "" {
+			if _, err := recordProvenance(tx, actor, EntityPerson, out.ContactID, "link_title:"+out.ID.String(), out.Title, SourceManual, out.ID.String(), time.Now()); err != nil {
+				return err
+			}
 		}
 		if err := syncPrimary(tx, actor.TenantID, out.ContactID); err != nil {
 			return err
