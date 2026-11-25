@@ -387,7 +387,7 @@ func (e *engine) existingPerson(id uuid.UUID) error {
 func (e *engine) personIsCandidate(id uuid.UUID) bool {
 	m, err := profiles.MatchPerson(e.tx, e.actor.TenantID, profiles.PersonMatchInput{
 		FirstName: e.val("person_first_name", false), LastName: e.val("person_last_name", false),
-		Email: e.val("person_email", false), Phone: e.val("person_phone", false), Masked: e.actor.Masked(),
+		Email: e.val("person_email", false), Phone: e.val("person_phone", false), CompanyID: e.companyID, Masked: e.actor.Masked(),
 	})
 	return err == nil && hasCandidate(m, id)
 }

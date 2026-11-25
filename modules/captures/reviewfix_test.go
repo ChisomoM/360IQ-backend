@@ -310,3 +310,26 @@ func TestOrphanSweepRefusesMassDeletion(t *testing.T) {
 		t.Errorf("a sweep with no referenced files at all must stop: removed %d, left %d", n, e.store.Count())
 	}
 }
+
+// N8: a match offered because the person works at the matched company must be accepted at confirm.
+func TestLinkOfferedBecauseOfSameCompanyIsAccepted(t *testing.T) {
+	e := newEnv(t)
+	co, err := profiles.CreateCompany(e.db, e.admin, profiles.CompanyInput{Name: "Acme Ltd", Website: "https://acme.example"}, profiles.CreateOptions{ConfirmCreate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := profiles.CreatePerson(e.db, e.admin, profiles.PersonInput{FirstName: "Chipo Mary Ann", LastName: "Banda", CompanyID: &co.ID}, profiles.CreateOptions{ConfirmCreate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := captures.FormInput{ClientKey: key(), Values: map[string]string{
+		"person_first_name": "Chipo Mary", "person_last_name": "Banda", "company_name": "Acme Limited", "company_website": "acme.example"},
+		Person: captures.EntityChoice{Action: "link", ID: p.ID.String()}}
+	res, err := e.svc.SubmitForm(e.db, e.admin, in)
+	if err != nil {
+		t.Fatalf("the offered match must be accepted: %v", err)
+	}
+	if res.PersonID == nil || *res.PersonID != p.ID {
+		t.Errorf("linked to %v, want %v", res.PersonID, p.ID)
+	}
+}
