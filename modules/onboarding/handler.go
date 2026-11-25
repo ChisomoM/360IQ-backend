@@ -355,7 +355,7 @@ func sendDocument(c echo.Context, object string, data []byte) error {
 		name = name[i+1:]
 	}
 	name = strings.Map(func(r rune) rune {
-		if r < 32 || r == '"' || r == '\\' || r == '/' || r > 126 {
+		if r < 32 || r == '<' || r == '>' || r == ';' || r == '"' || r == '\\' || r == '/' || r > 126 {
 			return '_'
 		}
 		return r
