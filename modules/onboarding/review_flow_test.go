@@ -322,3 +322,67 @@ func TestResendAndUnclaimedList(t *testing.T) {
 		}
 	}
 }
+
+// call runs a client onboarding handler as the given user of the tenant.
+func (f *flow) asUser(tenant string, u models.User, h func(echo.Context) error, method, body string) (int, string) {
+	f.t.Helper()
+	e := echo.New()
+	req := httptest.NewRequest(method, "/api/v1/onboarding/x", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	c := e.NewContext(req, rec)
+	c.Set("tenantID", tenant)
+	c.Set("tenant_id", tenant)
+	c.Set("db", f.db.Where("tenant_id = ?", tenant).Session(&gorm.Session{NewDB: false}))
+	c.Set("user_id", u.ID.String())
+	c.Set("user", &u)
+	if err := h(c); err != nil {
+		f.t.Fatal(err)
+	}
+	return rec.Code, rec.Body.String()
+}
+
+// N6: only the tenant's admin may edit, submit, upload or read the onboarding; the approval
+// invitation goes to the address it was first sent to; public registration cannot join a tenant that is not active.
+func TestOnlyTheTenantAdminCanDriveOnboardingAndApprovalMailsTheOriginalAddress(t *testing.T) {
+	f := newFlow(t)
+	tenant, token, reqID := f.initiate("Takeover Co", "owner@takeover.example")
+	if code, body := f.claim(token, "a-good-password"); code != 200 {
+		t.Fatal(body)
+	}
+	t.Logf("state after claim: %s", f.request(tenant).State)
+	admin := f.adminUser(tenant, "owner@takeover.example")
+	intruder := models.User{Email: "intruder@takeover.example", PasswordHash: "x", RoleSlug: "user", AccountType: models.AccountTypeStaff, IsActive: true, IsVerified: true}
+	intruder.TenantID = tenant
+	if err := f.db.Create(&intruder).Error; err != nil {
+		t.Fatal(err)
+	}
+	evil := `{"company_name":"Takeover Co","company_type":"enterprise","registration_number":"R","location":"x","district":"x","province":"x","contact_email":"attacker@evil.example","contact_phone":"1","commercial_lead":"x"}`
+	for name, h := range map[string]func(echo.Context) error{"draft": f.h.UpdateDraft, "submit": f.h.Submit, "status": f.h.GetStatus, "timeline": f.h.GetTimeline} {
+		method := "PUT"
+		if name == "status" || name == "timeline" {
+			method = "GET"
+		}
+		if code, _ := f.asUser(tenant, intruder, h, method, evil); code != http.StatusForbidden {
+			t.Errorf("%s by an ordinary user must be 403, got %d", name, code)
+		}
+	}
+	if got := f.request(tenant).ContactEmail; got != "owner@takeover.example" {
+		t.Errorf("the contact email was changed by an ordinary user: %s", got)
+	}
+	// the admin may, and may even change the contact email, but approval still mails the original invite address
+	if code, body := f.asUser(tenant, admin, f.h.UpdateDraft, "PUT", evil); code != http.StatusOK {
+		t.Fatalf("the admin's draft: %d %s", code, body)
+	}
+	f.db.Model(&models.OnboardingRequest{}).Where("tenant_id = ?", tenant).Update("state", "SUBMITTED")
+	f.addVerifiedDoc(tenant, reqID)
+	f.db.Model(&models.OnboardingInvitation{}).Where("tenant_id = ?", tenant).Update("claimed_user_id", nil).Update("status", "EXPIRED")
+	if _, err := f.svc.AdminTransition(f.db, reqID.String(), uuid.NewString(), onboarding.AdminTransitionRequest{State: "APPROVED"}); err != nil {
+		t.Fatal(err)
+	}
+	var inv models.OnboardingInvitation
+	f.db.Where("tenant_id = ? AND status = ?", tenant, "PENDING_SIGNUP").First(&inv)
+	if inv.Email != "owner@takeover.example" {
+		t.Errorf("the approval invitation went to %q, not the original invite address", inv.Email)
+	}
+}
