@@ -86,19 +86,19 @@ func CreatePerson(db *gorm.DB, actor Actor, in PersonInput, opts CreateOptions) 
 		return nil, invalid("first name or last name is required")
 	}
 	var result *CreateResult
-	err := inTx(db, actor.TenantID, "person", func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		if in.CompanyID != nil {
-			if _, err := loadAccount(tx, actor.TenantID, *in.CompanyID, false); err != nil {
+			if _, err := loadAccountShared(tx, actor.TenantID, *in.CompanyID); err != nil {
 				return err
 			}
 		}
 		match, err := MatchPerson(tx, actor.TenantID, PersonMatchInput{
-			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID,
+			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID, Masked: actor.Masked(),
 		})
 		if err != nil {
 			return err
 		}
-		if match.Level == MatchStrong {
+		if match.Level == MatchStrong && !opts.ConfirmCreate {
 			target := match.Candidates[0].ID
 			src := opts.Source
 			src.FillOnly = true
@@ -257,7 +257,7 @@ func ensureActiveLink(tx *gorm.DB, actor Actor, contactID, accountID uuid.UUID, 
 // AddLink links a person to a company. A person may have several active links.
 func AddLink(db *gorm.DB, actor Actor, in LinkInput) (*models.PersonCompanyLink, error) {
 	var out *models.PersonCompanyLink
-	err := inTx(db, actor.TenantID, "", func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		l, err := addLinkTx(tx, actor, in)
 		out = l
 		if err != nil {
@@ -272,7 +272,7 @@ func addLinkTx(tx *gorm.DB, actor Actor, in LinkInput) (*models.PersonCompanyLin
 	if _, err := loadContact(tx, actor.TenantID, in.ContactID, true); err != nil {
 		return nil, err
 	}
-	if _, err := loadAccount(tx, actor.TenantID, in.AccountID, false); err != nil {
+	if _, err := loadAccountShared(tx, actor.TenantID, in.AccountID); err != nil {
 		return nil, err
 	}
 	in.StartDate, in.EndDate = dateOnly(in.StartDate), dateOnly(in.EndDate)
@@ -356,12 +356,16 @@ type UpdateLinkInput struct {
 // UpdateLink edits a link, for example to end it.
 func UpdateLink(db *gorm.DB, actor Actor, linkID uuid.UUID, in UpdateLinkInput) (*models.PersonCompanyLink, error) {
 	var out models.PersonCompanyLink
-	err := inTx(db, actor.TenantID, "", func(tx *gorm.DB) error {
-		if err := lockForUpdate(clean(tx)).Where("tenant_id = ? AND id = ?", actor.TenantID, linkID).First(&out).Error; err != nil {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
+		// contact row before link row, as the global lock order requires
+		if err := clean(tx).Where("tenant_id = ? AND id = ?", actor.TenantID, linkID).First(&out).Error; err != nil {
 			return ErrNotFound
 		}
 		if _, err := loadContact(tx, actor.TenantID, out.ContactID, true); err != nil {
 			return err
+		}
+		if err := lockForUpdate(clean(tx)).Where("tenant_id = ? AND id = ?", actor.TenantID, linkID).First(&out).Error; err != nil {
+			return ErrNotFound
 		}
 		changed := []string{}
 		if in.Title != nil {
@@ -440,11 +444,11 @@ type ChangeJobResult struct {
 // both companies' timelines. It is one transaction: either all of it happens or none.
 func ChangeJob(db *gorm.DB, actor Actor, in ChangeJobInput) (*ChangeJobResult, error) {
 	var res ChangeJobResult
-	err := inTx(db, actor.TenantID, "", func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		if _, err := loadContact(tx, actor.TenantID, in.ContactID, true); err != nil {
 			return err
 		}
-		newCo, err := loadAccount(tx, actor.TenantID, in.NewCompanyID, false)
+		newCo, err := loadAccountShared(tx, actor.TenantID, in.NewCompanyID)
 		if err != nil {
 			return err
 		}
@@ -531,7 +535,7 @@ func AddInteraction(db *gorm.DB, actor Actor, in InteractionInput) (*models.Prof
 		return nil, invalid("masked values cannot be saved")
 	}
 	var out *models.ProfileInteraction
-	err := inTx(db, actor.TenantID, "", func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		row, err := addInteractionTx(tx, actor, in)
 		out = row
 		if err != nil {
@@ -551,12 +555,12 @@ func addInteractionTx(tx *gorm.DB, actor Actor, in InteractionInput) (*models.Pr
 		return nil, invalid("a person or company is required")
 	}
 	if in.ContactID != nil {
-		if _, err := loadContact(tx, actor.TenantID, *in.ContactID, false); err != nil {
+		if _, err := loadContactShared(tx, actor.TenantID, *in.ContactID); err != nil {
 			return nil, err
 		}
 	}
 	if in.AccountID != nil {
-		if _, err := loadAccount(tx, actor.TenantID, *in.AccountID, false); err != nil {
+		if _, err := loadAccountShared(tx, actor.TenantID, *in.AccountID); err != nil {
 			return nil, err
 		}
 	}

@@ -28,6 +28,7 @@ const (
 	ReasonPhoneOtherName  = "PHONE_DIFFERENT_NAME"
 	ReasonContactDetails  = "CONTACT_DETAILS" // masked stand-in for EMAIL / PHONE / DOMAIN reasons
 	possibleNameThreshold = 0.85
+	strongNameThreshold   = 0.93
 )
 
 // Candidate is one existing record that may be the same as the incoming data.
@@ -64,8 +65,13 @@ func (m *MatchResult) MaskedForViewer(actor Actor) *MatchResult {
 	}
 	out := &MatchResult{Level: m.Level, Candidates: make([]Candidate, len(m.Candidates))}
 	for i, c := range m.Candidates {
-		c.Reasons = maskReasons(c.Reasons)
+		// the level and score would show whether a contact detail matched
+		c.Reasons, c.Score, c.Level = maskReasons(c.Reasons), 0, MatchPossible
+		c.Label = label(c)
 		out.Candidates[i] = c
+	}
+	if len(out.Candidates) > 0 {
+		out.Level = MatchPossible
 	}
 	return out
 }
@@ -126,8 +132,60 @@ func NamesCompatible(a, b string) bool {
 	return true
 }
 
+// roleMailboxes are shared addresses: the same one on two cards does not mean
+// the same person.
+var roleMailboxes = map[string]bool{
+	"info": true, "sales": true, "admin": true, "contact": true, "hello": true, "office": true, "support": true,
+	"enquiries": true, "inquiries": true, "enquiry": true, "accounts": true, "mail": true, "team": true,
+	"reception": true, "procurement": true, "orders": true, "billing": true, "finance": true, "hr": true,
+	"noreply": true, "no-reply": true, "service": true, "services": true, "marketing": true, "general": true,
+}
+
+// IsRoleMailbox reports whether a normalised email is a shared mailbox such as info@ or sales@.
+func IsRoleMailbox(email string) bool {
+	at := strings.LastIndex(email, "@")
+	if at <= 0 {
+		return false
+	}
+	return roleMailboxes[strings.ToLower(email[:at])]
+}
+
+// namesStronglyCompatible is the test for letting a shared email or phone
+// decide a match: every token of the shorter name must appear (or be an initial
+// of one) in the longer, or the names must be near identical. Joan and John are
+// not compatible; J. and John are.
+func namesStronglyCompatible(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return true
+	}
+	if NameSimilarity(a, b) >= strongNameThreshold {
+		return true
+	}
+	ta, tb := strings.Fields(a), strings.Fields(b)
+	if len(ta) > len(tb) {
+		ta, tb = tb, ta
+	}
+	for _, x := range ta {
+		found := false
+		for _, y := range tb {
+			if x == y || (len(x) == 1 && strings.HasPrefix(y, x)) || (len(y) == 1 && strings.HasPrefix(x, y)) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
 // PersonMatchInput is the data used to look for an existing person.
 type PersonMatchInput struct {
+	// Masked is true for a viewer who may not see contact details. Then emails
+	// and phone numbers play no part at all, so no answer (a match, its level,
+	// a created-or-linked outcome) can reveal whether a guessed detail exists.
+	Masked    bool
 	FirstName string
 	LastName  string
 	Email     string
@@ -143,43 +201,78 @@ func escapeLike(s string) string {
 }
 
 // MatchPerson looks for existing people that may be the same as in.
-// Strong: exact normalised email, or exact normalised phone with a compatible name.
-// Possible: a shared phone with clearly different names, or a very similar name.
+// Strong: exact normalised email, or exact normalised phone, with a compatible name.
+// Possible: a shared email or phone with different names, a shared role mailbox
+// (info@, sales@), or a very similar name.
+//
+// Exact email and phone lookups are separate, unlimited queries so an exact
+// match is never lost behind a result limit; the fuzzy name search is ordered
+// by how many name parts matched and then by recency.
 func MatchPerson(db *gorm.DB, tenantID string, in PersonMatchInput) (*MatchResult, error) {
 	ne := NormalizeEmail(in.Email)
 	np := NormalizePhone(in.Phone)
 	nn := NormalizePersonName(in.FirstName, in.LastName)
-
-	q := clean(db).Model(&models.Contact{}).Where("tenant_id = ? AND merged_into_id IS NULL", tenantID)
-	if in.ExcludeID != nil {
-		q = q.Where("id <> ?", *in.ExcludeID)
+	if in.Masked {
+		ne, np = "", ""
 	}
-	conds := []string{}
-	args := []interface{}{}
-	if ne != "" {
-		conds = append(conds, "normalized_email = ?")
-		args = append(args, ne)
+	base := func() *gorm.DB {
+		q := clean(db).Model(&models.Contact{}).Where("tenant_id = ? AND merged_into_id IS NULL", tenantID)
+		if in.ExcludeID != nil {
+			q = q.Where("id <> ?", *in.ExcludeID)
+		}
+		return q
 	}
-	if np != "" {
-		conds = append(conds, "normalized_phone = ?")
-		args = append(args, np)
-	}
-	for _, tok := range strings.Fields(nn) {
-		if len(tok) >= 3 {
-			conds = append(conds, `normalized_name LIKE ? ESCAPE '\'`)
-			args = append(args, "%"+escapeLike(tok)+"%")
+	byID := map[uuid.UUID]models.Contact{}
+	var rows []models.Contact
+	add := func(found []models.Contact) {
+		for _, r := range found {
+			if _, ok := byID[r.ID]; !ok {
+				byID[r.ID] = r
+				rows = append(rows, r)
+			}
 		}
 	}
-	if len(conds) == 0 {
-		return &MatchResult{Level: MatchNone, Candidates: []Candidate{}}, nil
+	if ne != "" {
+		var found []models.Contact
+		if err := base().Where("normalized_email = ?", ne).Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
 	}
-	var rows []models.Contact
-	if err := q.Where("("+strings.Join(conds, " OR ")+")", args...).Limit(200).Find(&rows).Error; err != nil {
-		return nil, err
+	if np != "" {
+		var found []models.Contact
+		if err := base().Where("normalized_phone = ? OR normalized_mobile = ?", np, np).Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
+	}
+	toks := []string{}
+	for _, tok := range strings.Fields(nn) {
+		if len(tok) >= 3 {
+			toks = append(toks, tok)
+		}
+	}
+	if len(toks) > 0 {
+		conds, hits, args := []string{}, []string{}, []interface{}{}
+		for _, tok := range toks {
+			conds = append(conds, `normalized_name LIKE ? ESCAPE '\'`)
+			hits = append(hits, `(CASE WHEN normalized_name LIKE ? ESCAPE '\' THEN 1 ELSE 0 END)`)
+			args = append(args, "%"+escapeLike(tok)+"%")
+		}
+		var found []models.Contact
+		order := strings.Join(hits, " + ") + " DESC, updated_at DESC"
+		q := base().Where("("+strings.Join(conds, " OR ")+")", args...)
+		if err := q.Order(gorm.Expr(order, args...)).Limit(300).Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
+	}
+	if len(rows) == 0 {
+		return &MatchResult{Level: MatchNone, Candidates: []Candidate{}}, nil
 	}
 	companies := companyNamesFor(db, tenantID, rows)
 	sameCompany := map[uuid.UUID]bool{}
-	if in.CompanyID != nil && len(rows) > 0 {
+	if in.CompanyID != nil {
 		ids := make([]uuid.UUID, len(rows))
 		for i, r := range rows {
 			ids[i] = r.ID
@@ -197,14 +290,19 @@ func MatchPerson(db *gorm.DB, tenantID string, in PersonMatchInput) (*MatchResul
 	for _, r := range rows {
 		c := Candidate{ID: r.ID, EntityType: EntityPerson, Name: fullName(r.FirstName, r.LastName), CompanyName: companies[r.ID], Reasons: []string{}}
 		sim := NameSimilarity(nn, r.NormalizedName)
+		emailHit := ne != "" && r.NormalizedEmail == ne
+		phoneHit := np != "" && (r.NormalizedPhone == np || r.NormalizedMobile == np)
 		switch {
-		case ne != "" && r.NormalizedEmail == ne:
+		case emailHit && !IsRoleMailbox(ne) && namesStronglyCompatible(nn, r.NormalizedName):
 			c.Level, c.Score = MatchStrong, 1.0
 			c.Reasons = append(c.Reasons, ReasonEmail)
-		case np != "" && r.NormalizedPhone == np && NamesCompatible(nn, r.NormalizedName):
+		case phoneHit && namesStronglyCompatible(nn, r.NormalizedName):
 			c.Level, c.Score = MatchStrong, 0.95
 			c.Reasons = append(c.Reasons, ReasonPhone)
-		case np != "" && r.NormalizedPhone == np:
+		case emailHit:
+			c.Level, c.Score = MatchPossible, 0.75
+			c.Reasons = append(c.Reasons, ReasonEmail)
+		case phoneHit:
 			c.Level, c.Score = MatchPossible, 0.6
 			c.Reasons = append(c.Reasons, ReasonPhoneOtherName)
 		case sim >= possibleNameThreshold:
@@ -293,6 +391,7 @@ func companyNamesFor(db *gorm.DB, tenantID string, rows []models.Contact) map[uu
 
 // CompanyMatchInput is the data used to look for an existing company.
 type CompanyMatchInput struct {
+	Masked    bool // see PersonMatchInput.Masked: domain, email and phone play no part
 	Name      string
 	Website   string
 	Domain    string
@@ -321,6 +420,9 @@ func MatchCompany(db *gorm.DB, tenantID string, in CompanyMatchInput) (*MatchRes
 	nn := NormalizeCompanyName(in.Name)
 	np := NormalizePhone(in.Phone)
 	domains := in.domains()
+	if in.Masked {
+		np, domains = "", nil
+	}
 	names := map[string]bool{}
 	if nn != "" {
 		names[nn] = true
@@ -331,35 +433,59 @@ func MatchCompany(db *gorm.DB, tenantID string, in CompanyMatchInput) (*MatchRes
 		}
 	}
 
-	q := clean(db).Model(&models.Account{}).Where("tenant_id = ? AND merged_into_id IS NULL", tenantID)
-	if in.ExcludeID != nil {
-		q = q.Where("id <> ?", *in.ExcludeID)
+	base := func() *gorm.DB {
+		q := clean(db).Model(&models.Account{}).Where("tenant_id = ? AND merged_into_id IS NULL", tenantID)
+		if in.ExcludeID != nil {
+			q = q.Where("id <> ?", *in.ExcludeID)
+		}
+		return q
 	}
-	conds := []string{}
-	args := []interface{}{}
+	seen := map[uuid.UUID]bool{}
+	var rows []models.Account
+	add := func(found []models.Account) {
+		for _, r := range found {
+			if !seen[r.ID] {
+				seen[r.ID] = true
+				rows = append(rows, r)
+			}
+		}
+	}
+	// exact domain and phone: separate, unlimited
 	if len(domains) > 0 {
-		conds = append(conds, "domain IN ?")
-		args = append(args, domains)
+		var found []models.Account
+		if err := base().Where("domain IN ?", domains).Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
 	}
 	if np != "" {
-		conds = append(conds, "normalized_phone = ?")
-		args = append(args, np)
+		var found []models.Account
+		if err := base().Where("normalized_phone = ?", np).Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
 	}
+	conds, hits, args := []string{}, []string{}, []interface{}{}
 	for n := range names {
 		for _, tok := range strings.Fields(n) {
 			if len(tok) >= 3 {
-				conds = append(conds, `normalized_name LIKE ? ESCAPE '\'`, `lower(aliases) LIKE ? ESCAPE '\'`)
 				p := "%" + escapeLike(tok) + "%"
+				conds = append(conds, `normalized_name LIKE ? ESCAPE '\'`, `lower(aliases) LIKE ? ESCAPE '\'`)
+				hits = append(hits, `(CASE WHEN normalized_name LIKE ? ESCAPE '\' OR lower(aliases) LIKE ? ESCAPE '\' THEN 1 ELSE 0 END)`)
 				args = append(args, p, p)
 			}
 		}
 	}
-	if len(conds) == 0 {
-		return &MatchResult{Level: MatchNone, Candidates: []Candidate{}}, nil
+	if len(conds) > 0 {
+		var found []models.Account
+		q := base().Where("("+strings.Join(conds, " OR ")+")", args...).Order(gorm.Expr(strings.Join(hits, " + ")+" DESC, updated_at DESC", args...)).Limit(300)
+		if err := q.Find(&found).Error; err != nil {
+			return nil, err
+		}
+		add(found)
 	}
-	var rows []models.Account
-	if err := q.Where("("+strings.Join(conds, " OR ")+")", args...).Limit(200).Find(&rows).Error; err != nil {
-		return nil, err
+	if len(rows) == 0 {
+		return &MatchResult{Level: MatchNone, Candidates: []Candidate{}}, nil
 	}
 
 	res := &MatchResult{Level: MatchNone, Candidates: []Candidate{}}

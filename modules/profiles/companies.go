@@ -98,7 +98,7 @@ func validateParent(tx *gorm.DB, tenantID string, self *uuid.UUID, parent uuid.U
 	if self != nil && *self == parent {
 		return invalid("a company cannot be its own parent")
 	}
-	if _, err := loadAccount(tx, tenantID, parent, false); err != nil {
+	if _, err := loadAccountShared(tx, tenantID, parent); err != nil {
 		return invalid("parent company not found")
 	}
 	cur := parent
@@ -131,12 +131,12 @@ func CreateCompany(db *gorm.DB, actor Actor, in CompanyInput, opts CreateOptions
 			}
 		}
 		match, err := MatchCompany(tx, actor.TenantID, CompanyMatchInput{
-			Name: in.Name, Website: in.Website, Domain: in.Domain, Email: in.Email, Phone: in.Phone, Aliases: in.Aliases,
+			Name: in.Name, Website: in.Website, Domain: in.Domain, Email: in.Email, Phone: in.Phone, Aliases: in.Aliases, Masked: actor.Masked(),
 		})
 		if err != nil {
 			return err
 		}
-		if match.Level == MatchStrong {
+		if match.Level == MatchStrong && !opts.ConfirmCreate {
 			target := match.Candidates[0].ID
 			src := opts.Source
 			src.FillOnly = true

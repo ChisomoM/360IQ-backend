@@ -46,6 +46,9 @@ func NormalizePhone(s string) string {
 		return ""
 	}
 	plus := strings.HasPrefix(s, "+")
+	if plus {
+		s = strings.ReplaceAll(s, "(0)", "") // "+260 (0)211 ..." writes the trunk zero that is dropped abroad
+	}
 	var b strings.Builder
 	for _, r := range s {
 		if r >= '0' && r <= '9' {

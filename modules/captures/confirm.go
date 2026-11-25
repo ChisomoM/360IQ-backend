@@ -95,6 +95,9 @@ func (s *Service) Confirm(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Dr
 		if err := clean(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", actor.TenantID, id).First(&c).Error; err != nil {
 			return ErrNotFound
 		}
+		if err := profiles.LockWrites(tx, actor.TenantID); err != nil {
+			return err
+		}
 		r, err := s.commit(tx, actor, &c, in)
 		res = r
 		return err
@@ -538,7 +541,7 @@ func (e *engine) applyRemaining() error {
 			prefix = it.Spec.Label + ": "
 		}
 		r, err := profiles.SaveFieldValue(e.tx, e.actor, et, id, field, prefix+it.Value, profiles.SourceInput{
-			Type: e.c.Method, Ref: e.c.ID.String(), Status: profiles.StatusAISuggested, Confidence: *it.Conf,
+			Type: e.c.Method, Ref: e.c.ID.String(), Status: profiles.StatusAISuggested, Confidence: *it.Conf, StoreOnly: true,
 		})
 		if err != nil {
 			return err
@@ -567,14 +570,14 @@ func (e *engine) saveConfirmed(w *write) error {
 	switch {
 	case isTextField(w.entityType, w.field):
 		low := strings.ToLower(cur)
-		if cur != "" && strings.Contains(low, strings.ToLower(value)) {
+		if cur != "" && strings.Contains(low, strings.ToLower(value)) && !profiles.CurrentIsAI(e.tx, e.actor.TenantID, w.entityType, w.id, w.field) {
 			e.saved += len(w.items)
 			return nil // already there
 		}
 		if cur != "" {
 			value = cur + "\n" + value
 		}
-	case strings.EqualFold(strings.TrimSpace(cur), value):
+	case strings.EqualFold(strings.TrimSpace(cur), value) && !profiles.CurrentIsAI(e.tx, e.actor.TenantID, w.entityType, w.id, w.field):
 		e.saved += len(w.items)
 		return nil
 	case cur != "" && !overwrite:
@@ -771,6 +774,9 @@ func (s *Service) SubmitForm(db *gorm.DB, actor profiles.Actor, in FormInput) (*
 	}
 	var res *ConfirmResult
 	err := clean(db).Transaction(func(tx *gorm.DB) error {
+		if err := profiles.LockWrites(tx, actor.TenantID); err != nil {
+			return err
+		}
 		var c models.Capture
 		if in.ClientKey != "" {
 			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?), hashtext(?))", actor.TenantID, "capture:"+actor.UserID.String()+":"+in.ClientKey).Error; err != nil {

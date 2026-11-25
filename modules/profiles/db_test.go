@@ -265,7 +265,7 @@ func TestConcurrentCreatesDoNotDuplicate(t *testing.T) {
 
 	// same email, different spellings of the name
 	out := run(func(i int) (*profiles.CreateResult, error) {
-		return profiles.CreatePerson(db, a, profiles.PersonInput{FirstName: fmt.Sprintf("Person%c", 'A'+i), LastName: "Same", Email: "same@example.com"}, profiles.CreateOptions{})
+		return profiles.CreatePerson(db, a, profiles.PersonInput{FirstName: []string{"Chanda", "C."}[i%2], LastName: "Same", Email: "same@example.com"}, profiles.CreateOptions{})
 	})
 	if out[profiles.OutcomeCreated] != 1 || out[profiles.OutcomeLinked] != n-1 {
 		t.Fatalf("person by email: %v", out)
@@ -902,7 +902,7 @@ func TestMaskingEverywhereAndSearchCannotProbe(t *testing.T) {
 	assertNoLeak("CompanyLinks", links)
 
 	// duplicate candidates do not say which detail matched
-	m, _ := profiles.MatchPerson(db, tenantA, profiles.PersonMatchInput{FirstName: "Someone", Email: "bwalya.private@mukuba.example.com"})
+	m, _ := profiles.MatchPerson(db, tenantA, profiles.PersonMatchInput{FirstName: "Bwalya", LastName: "Mwansa", Email: "bwalya.private@mukuba.example.com"})
 	if m.Level != profiles.MatchStrong {
 		t.Fatalf("setup: expected strong match, got %s", m.Level)
 	}

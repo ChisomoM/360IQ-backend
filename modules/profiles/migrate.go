@@ -2,6 +2,7 @@ package profiles
 
 import (
 	"fmt"
+	"strings"
 
 	"backend/models"
 
@@ -106,6 +107,31 @@ func backfillNormalised(db *gorm.DB) error {
 			}
 			if err := db.Unscoped().Model(&models.Contact{}).Where("id = ?", rows[i].ID).UpdateColumns(map[string]interface{}{
 				"normalized_email": rows[i].NormalizedEmail, "normalized_phone": rows[i].NormalizedPhone, "normalized_name": rows[i].NormalizedName,
+			}).Error; err != nil {
+				return err
+			}
+		}
+	}
+	// mobile numbers became searchable later, and "+260 (0)..." numbers were once normalised wrongly
+	for {
+		var rows []models.Contact
+		if err := db.Unscoped().Where("(COALESCE(mobile, '') <> '' AND COALESCE(normalized_mobile, '') = '' AND normalized_mobile IS DISTINCT FROM '-') OR normalized_phone LIKE '+2600%'").
+			Limit(500).Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			break
+		}
+		for i := range rows {
+			recomputeContact(&rows[i])
+			if rows[i].NormalizedMobile == "" {
+				rows[i].NormalizedMobile = "-" // unparseable; mark done so the loop ends
+			}
+			if rows[i].NormalizedPhone == "+2600" || strings.HasPrefix(rows[i].NormalizedPhone, "+2600") {
+				rows[i].NormalizedPhone = "+260" + rows[i].NormalizedPhone[5:]
+			}
+			if err := db.Unscoped().Model(&models.Contact{}).Where("id = ?", rows[i].ID).UpdateColumns(map[string]interface{}{
+				"normalized_phone": rows[i].NormalizedPhone, "normalized_mobile": rows[i].NormalizedMobile,
 			}).Error; err != nil {
 				return err
 			}

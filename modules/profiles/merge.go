@@ -246,11 +246,7 @@ func doMerge(db *gorm.DB, actor Actor, entityType string, sID, mID uuid.UUID) (*
 		return nil, invalid("choose two different records to merge")
 	}
 	var dto *MergeDTO
-	lock := "person"
-	if entityType == EntityCompany {
-		lock = "company"
-	}
-	err := inTx(db, actor.TenantID, lock, func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		var m *models.ProfileMerge
 		var err error
 		if entityType == EntityPerson {
@@ -289,6 +285,25 @@ func blankOrDefault(v string, defaults ...string) bool {
 // reports whether it did.
 func fillBlank(dst *string, src string, defaults ...string) bool {
 	if blankOrDefault(*dst, defaults...) && !blankOrDefault(src, defaults...) {
+		*dst = src
+		return true
+	}
+	return false
+}
+
+// takeValue is fillBlank that also lets a confirmed value of the merged record
+// replace the survivor's AI suggestion for the same field: a confirmed value
+// always beats an AI one. It reports whether dst changed.
+func takeValue(tx *gorm.DB, tenantID, entityType string, sID, mID uuid.UUID, field string, dst *string, src string, defaults ...string) bool {
+	if fillBlank(dst, src, defaults...) {
+		return true
+	}
+	if blankOrDefault(src, defaults...) || strings.TrimSpace(*dst) == strings.TrimSpace(src) {
+		return false
+	}
+	sc := currentState(tx, tenantID, entityType, sID, field, *dst)
+	mc := currentState(tx, tenantID, entityType, mID, field, src)
+	if sc.HasValue && sc.Status == StatusAISuggested && mc.HasValue && mc.Status == StatusConfirmed {
 		*dst = src
 		return true
 	}
@@ -366,16 +381,16 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 			filled[name] = true
 		}
 	}
-	mark("title", fillBlank(&s.JobTitle, m.JobTitle))
-	mark("department", fillBlank(&s.Department, m.Department))
-	mark("seniority", fillBlank(&s.Seniority, m.Seniority, "STAFF"))
-	mark("buying_role", fillBlank(&s.BuyingRole, m.BuyingRole, "USER"))
-	mark("email", fillBlank(&s.Email, m.Email))
-	mark("phone", fillBlank(&s.Phone, m.Phone))
-	mark("mobile", fillBlank(&s.Mobile, m.Mobile))
-	mark("linkedin_url", fillBlank(&s.LinkedInURL, m.LinkedInURL))
-	mark("preferred_channel", fillBlank(&s.PreferredChannel, m.PreferredChannel))
-	mark("consent_status", fillBlank(&s.ConsentStatus, m.ConsentStatus, "UNKNOWN"))
+	mark("title", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "title", &s.JobTitle, m.JobTitle))
+	mark("department", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "department", &s.Department, m.Department))
+	mark("seniority", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "seniority", &s.Seniority, m.Seniority, "STAFF"))
+	mark("buying_role", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "buying_role", &s.BuyingRole, m.BuyingRole, "USER"))
+	mark("email", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "email", &s.Email, m.Email))
+	mark("phone", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "phone", &s.Phone, m.Phone))
+	mark("mobile", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "mobile", &s.Mobile, m.Mobile))
+	mark("linkedin_url", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "linkedin_url", &s.LinkedInURL, m.LinkedInURL))
+	mark("preferred_channel", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "preferred_channel", &s.PreferredChannel, m.PreferredChannel))
+	mark("consent_status", takeValue(tx, actor.TenantID, EntityPerson, sID, mID, "consent_status", &s.ConsentStatus, m.ConsentStatus, "UNKNOWN"))
 	mark("interests", unionLists(&s.Interests, m.Interests))
 	mark("stated_needs", appendText(&s.StatedNeeds, m.StatedNeeds))
 	mark("commitments", appendText(&s.Commitments, m.Commitments))
@@ -599,19 +614,19 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 		s.Aliases = newAliases
 		filled["aliases"] = true
 	}
-	mark("legal_name", fillBlank(&s.LegalName, m.LegalName))
-	mark("website", fillBlank(&s.Website, m.Website))
-	mark("domain", fillBlank(&s.Domain, m.Domain))
-	mark("industry", fillBlank(&s.Industry, m.Industry))
-	mark("size_band", fillBlank(&s.SizeBand, m.SizeBand))
-	mark("address", fillBlank(&s.Address, m.Address))
-	mark("district", fillBlank(&s.District, m.District))
-	mark("province", fillBlank(&s.Province, m.Province))
-	mark("country", fillBlank(&s.Country, m.Country))
-	mark("phone", fillBlank(&s.Phone, m.Phone))
-	mark("email", fillBlank(&s.Email, m.Email))
-	mark("registration_number", fillBlank(&s.RegistrationNumber, m.RegistrationNumber))
-	mark("tax_number", fillBlank(&s.TaxNumber, m.TaxNumber))
+	mark("legal_name", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "legal_name", &s.LegalName, m.LegalName))
+	mark("website", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "website", &s.Website, m.Website))
+	mark("domain", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "domain", &s.Domain, m.Domain))
+	mark("industry", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "industry", &s.Industry, m.Industry))
+	mark("size_band", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "size_band", &s.SizeBand, m.SizeBand))
+	mark("address", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "address", &s.Address, m.Address))
+	mark("district", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "district", &s.District, m.District))
+	mark("province", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "province", &s.Province, m.Province))
+	mark("country", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "country", &s.Country, m.Country))
+	mark("phone", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "phone", &s.Phone, m.Phone))
+	mark("email", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "email", &s.Email, m.Email))
+	mark("registration_number", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "registration_number", &s.RegistrationNumber, m.RegistrationNumber))
+	mark("tax_number", takeValue(tx, actor.TenantID, EntityCompany, sID, mID, "tax_number", &s.TaxNumber, m.TaxNumber))
 	mark("notes", appendText(&s.Notes, m.Notes))
 	mark("background_notes", appendText(&s.BackgroundNotes, m.BackgroundNotes))
 	mark("reputation_notes", appendText(&s.ReputationNotes, m.ReputationNotes))
@@ -716,11 +731,7 @@ func UndoMerge(db *gorm.DB, actor Actor, mergeID uuid.UUID) (*MergeDTO, error) {
 	if err := clean(db).Where("tenant_id = ? AND id = ?", actor.TenantID, mergeID).First(&probe).Error; err != nil {
 		return nil, fmt.Errorf("%w: merge not found", ErrNotFound)
 	}
-	lock := "person"
-	if probe.EntityType == EntityCompany {
-		lock = "company"
-	}
-	err := inTx(db, actor.TenantID, lock, func(tx *gorm.DB) error {
+	err := inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
 		var rec models.ProfileMerge
 		if err := lockForUpdate(clean(tx)).Where("tenant_id = ? AND id = ?", actor.TenantID, mergeID).First(&rec).Error; err != nil {
 			return fmt.Errorf("%w: merge not found", ErrNotFound)

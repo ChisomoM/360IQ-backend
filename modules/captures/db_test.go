@@ -718,13 +718,13 @@ func TestUntouchedLowConfidenceAIValueNeverOverridesConfirmedData(t *testing.T) 
 	if p.JobTitle != "Head of Procurement" || p.Email != "bwalya.mwansa@mukuba.example.com" {
 		t.Fatalf("confirmed data was overridden: title=%q email=%q", p.JobTitle, p.Email)
 	}
-	if p.Phone != "0977111222" {
-		t.Errorf("an untouched value may fill an empty field (as a suggestion), got %q", p.Phone)
+	if p.Phone != "" {
+		t.Errorf("M4: an untouched AI value is not applied, got %q", p.Phone)
 	}
 	var sug models.ProfileFieldValue
-	e.db.Where("entity_id = ? AND field = 'phone' AND is_current", p.ID).First(&sug)
-	if sug.Status != profiles.StatusAISuggested || sug.Confidence != 0.55 {
-		t.Errorf("the filled phone is an AI suggestion, not confirmed: %+v", sug)
+	e.db.Where("entity_id = ? AND field = 'phone'", p.ID).First(&sug)
+	if sug.Status != profiles.StatusAISuggested || sug.Confidence != 0.55 || sug.IsCurrent {
+		t.Errorf("the phone is kept as a non-current AI suggestion: %+v", sug)
 	}
 	var title models.ProfileFieldValue
 	if err := e.db.Where("entity_id = ? AND field = 'title' AND value = 'Junior Clerk'", p.ID).First(&title).Error; err != nil || title.IsCurrent || title.Status != profiles.StatusAISuggested {
@@ -792,7 +792,7 @@ func TestFormSavesDirectlyWithDuplicateMatching(t *testing.T) {
 	}
 
 	// same email again: a strong match links to the existing person, no second profile
-	r2, err := e.svc.SubmitForm(e.db, e.sales, in(map[string]string{"person_first_name": "C.", "person_last_name": "Phiri", "person_email": "chanda@example.com"}, captures.EntityChoice{}, captures.EntityChoice{}))
+	r2, err := e.svc.SubmitForm(e.db, e.admin, in(map[string]string{"person_first_name": "C.", "person_last_name": "Phiri", "person_email": "chanda@example.com"}, captures.EntityChoice{}, captures.EntityChoice{}))
 	if err != nil || r2.PersonOutcome != "LINKED" || *r2.PersonID != *r1.PersonID {
 		t.Fatalf("strong match: %v %+v", err, r2)
 	}
@@ -993,7 +993,7 @@ func TestRawContentMaskedForOthersWithoutViewSensitive(t *testing.T) {
 	if _, _, err := e.svc.Media(e.db, e.sales, &ownRow, captures.MediaImage); err != nil {
 		t.Errorf("own image: %v", err)
 	}
-	if _, err := e.svc.Confirm(e.db, e.sales, own.ID, captures.Draft{Fields: e.acceptAll(e.sales, own).Fields, Person: captures.EntityChoice{Action: "create"}}); err != nil {
+	if _, err := e.svc.Confirm(e.db, e.sales, own.ID, captures.Draft{Fields: e.acceptAll(e.sales, own).Fields, Person: captures.EntityChoice{Action: "create"}, Company: captures.EntityChoice{Action: "create"}}); err != nil {
 		t.Fatal(err)
 	}
 	e.db.First(&ownRow, "id = ?", own.ID)

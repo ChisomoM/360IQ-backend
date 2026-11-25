@@ -221,7 +221,7 @@ func (h *Handler) CheckPersonDuplicates(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	res, err := MatchPerson(db, actor.TenantID, PersonMatchInput{FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID})
+	res, err := MatchPerson(db, actor.TenantID, PersonMatchInput{FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID, Masked: actor.Masked()})
 	if err != nil {
 		return fail(c, err)
 	}
@@ -626,7 +626,7 @@ func (h *Handler) CheckCompanyDuplicates(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return badRequest(c, "Invalid request body")
 	}
-	res, err := MatchCompany(db, actor.TenantID, CompanyMatchInput{Name: req.Name, Website: req.Website, Domain: req.Domain, Email: req.Email, Phone: req.Phone, Aliases: req.Aliases})
+	res, err := MatchCompany(db, actor.TenantID, CompanyMatchInput{Name: req.Name, Website: req.Website, Domain: req.Domain, Email: req.Email, Phone: req.Phone, Aliases: req.Aliases, Masked: actor.Masked()})
 	if err != nil {
 		return fail(c, err)
 	}

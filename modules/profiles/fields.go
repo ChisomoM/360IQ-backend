@@ -117,6 +117,9 @@ type SourceInput struct {
 	// FillOnly applies a value only to an empty field; a differing value is
 	// stored as a non-current alternative. Used when auto-linking to an existing record.
 	FillOnly bool
+	// StoreOnly records the value as a non-current alternative and never
+	// applies it. Used for AI values the reviewer did not touch.
+	StoreOnly bool
 }
 
 func (s SourceInput) normalised() (SourceInput, error) {
@@ -175,6 +178,9 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		}
 		if spec.validate != nil {
 			if err := spec.validate(value); err != nil {
+				if src.Status == StatusAISuggested {
+					return &FieldWriteResult{Field: field, Skipped: true}, nil // an unreviewed AI value must not block the save
+				}
 				return nil, err
 			}
 		}
@@ -199,6 +205,9 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		}
 		if spec.validate != nil {
 			if err := spec.validate(value); err != nil {
+				if src.Status == StatusAISuggested {
+					return &FieldWriteResult{Field: field, Skipped: true}, nil
+				}
 				return nil, err
 			}
 		}
@@ -224,8 +233,13 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 	}
 
 	apply := ShouldApply(cur, Incoming{Status: src.Status, Confidence: src.Confidence})
-	if src.FillOnly && cur.HasValue {
+	if src.StoreOnly {
 		apply = false
+	}
+	if src.FillOnly && cur.HasValue {
+		// fill-only never replaces a confirmed value or one a user cleared, but a
+		// confirmed value from the user still beats an AI suggestion
+		apply = apply && cur.Status == StatusAISuggested && src.Status == StatusConfirmed
 	}
 
 	row := models.ProfileFieldValue{
@@ -259,17 +273,36 @@ func clearCurrent(tx *gorm.DB, tenantID, entityType string, entityID uuid.UUID, 
 		Update("is_current", false).Error
 }
 
+// columnDefaults are the values the database gives a new row. With no
+// provenance row behind them they are placeholders, not confirmed data.
+var columnDefaults = map[string]map[string]string{
+	EntityPerson:  {"seniority": "STAFF", "buying_role": "USER", "consent_status": "UNKNOWN", "interests": "[]"},
+	EntityCompany: {"lifecycle_stage": "LEAD", "aliases": "[]", "sites": "[]"},
+}
+
 // currentState reads the provenance of the value currently on the entity.
-// A value without a provenance row (legacy data) counts as confirmed.
+// A value without a provenance row (legacy data) counts as confirmed, unless it
+// is the column default. A field a user deliberately cleared (a confirmed empty
+// value) counts as confirmed too, so an AI value cannot refill it.
 func currentState(tx *gorm.DB, tenantID, entityType string, entityID uuid.UUID, field, columnValue string) CurrentState {
-	if strings.TrimSpace(columnValue) == "" || columnValue == "[]" {
-		return CurrentState{}
-	}
+	blank := strings.TrimSpace(columnValue) == "" || columnValue == "[]"
 	var row models.ProfileFieldValue
 	err := clean(tx).Where("tenant_id = ? AND entity_type = ? AND entity_id = ? AND field = ? AND is_current", tenantID, entityType, entityID, field).
 		Order("created_at DESC").First(&row).Error
 	if err != nil {
+		if blank {
+			return CurrentState{}
+		}
+		if def, ok := columnDefaults[entityType][field]; ok && columnValue == def {
+			return CurrentState{}
+		}
 		return CurrentState{HasValue: true, Status: StatusConfirmed, Confidence: 1}
+	}
+	if blank {
+		if row.Status == StatusConfirmed && strings.TrimSpace(row.Value) == "" {
+			return CurrentState{HasValue: true, Status: StatusConfirmed, Confidence: 1, Cleared: true}
+		}
+		return CurrentState{}
 	}
 	return CurrentState{HasValue: true, Status: row.Status, Confidence: row.Confidence}
 }
@@ -348,4 +381,14 @@ func ConfirmFieldValue(db *gorm.DB, actor Actor, sourceID uuid.UUID) error {
 		}
 		return audit(tx, actor, "PROFILE_FIELD_CONFIRM", "profiles", row.EntityID, map[string]interface{}{"entity_type": row.EntityType, "field": row.Field})
 	})
+}
+
+// CurrentIsAI reports whether the value now on a field came from an AI
+// suggestion rather than from a person.
+func CurrentIsAI(tx *gorm.DB, tenantID, entityType string, entityID uuid.UUID, field string) bool {
+	var n int64
+	clean(tx).Model(&models.ProfileFieldValue{}).
+		Where("tenant_id = ? AND entity_type = ? AND entity_id = ? AND field = ? AND is_current AND status = ?", tenantID, entityType, entityID, field, StatusAISuggested).
+		Count(&n)
+	return n > 0
 }

@@ -30,6 +30,7 @@ type Contact struct {
 	// ProfileIQ additions.
 	NormalizedEmail  string     `json:"-" gorm:"index"`
 	NormalizedPhone  string     `json:"-" gorm:"index"`
+	NormalizedMobile string     `json:"-" gorm:"index"`
 	NormalizedName   string     `json:"-" gorm:"index"`
 	PreferredChannel string     `json:"preferred_channel"`                       // EMAIL | PHONE | WHATSAPP | SMS | IN_PERSON
 	ConsentStatus    string     `json:"consent_status" gorm:"default:'UNKNOWN'"` // UNKNOWN | GRANTED | DECLINED | WITHDRAWN

@@ -244,7 +244,7 @@ func (s *Service) matches(db *gorm.DB, actor profiles.Actor, ext Extraction, d *
 	var companyID *uuid.UUID
 	if name := vals["company_name"]; name != "" {
 		if m, err := profiles.MatchCompany(db, actor.TenantID, profiles.CompanyMatchInput{
-			Name: name, Website: vals["company_website"], Phone: vals["company_phone"], Email: vals["company_email"],
+			Name: name, Website: vals["company_website"], Phone: vals["company_phone"], Email: vals["company_email"], Masked: actor.Masked(),
 		}); err == nil {
 			cm = m
 			if b := m.Best(); b != nil && b.Level == profiles.MatchStrong {
@@ -256,7 +256,7 @@ func (s *Service) matches(db *gorm.DB, actor profiles.Actor, ext Extraction, d *
 	if vals["person_first_name"] != "" || vals["person_last_name"] != "" || vals["person_email"] != "" || vals["person_phone"] != "" {
 		if m, err := profiles.MatchPerson(db, actor.TenantID, profiles.PersonMatchInput{
 			FirstName: vals["person_first_name"], LastName: vals["person_last_name"],
-			Email: vals["person_email"], Phone: vals["person_phone"], CompanyID: companyID,
+			Email: vals["person_email"], Phone: vals["person_phone"], CompanyID: companyID, Masked: actor.Masked(),
 		}); err == nil {
 			pm = m
 		}
