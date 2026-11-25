@@ -249,8 +249,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 	if apply && src.Status == StatusAISuggested && cur.HasValue && strings.TrimSpace(curText) != "" &&
 		(field == "stated_needs" || field == "commitments" || field == "notes") {
 		if !strings.Contains(strings.ToLower(curText), strings.ToLower(value)) {
-			value = strings.TrimSpace(curText) + "
-" + value
+			value = strings.TrimSpace(curText) + "\n" + value
 		}
 	}
 
