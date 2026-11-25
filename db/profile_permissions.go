@@ -26,21 +26,18 @@ var profileRoleGrants = map[string][]string{
 // them to its system roles, once per tenant (a marker row records it), so a
 // permission an admin later revoked is not granted again on the next start.
 func EnsureProfilePermissions(db *gorm.DB, tenantID string) error {
-	marker := "profile_permissions:" + tenantID
-	if err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_markers (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`).Error; err != nil {
+	marker := "profile_permissions_v2:" + tenantID
+	done, err := hasMarker(db, marker)
+	if err != nil {
 		return err
 	}
-	var done int64
-	if err := db.Raw(`SELECT COUNT(*) FROM schema_markers WHERE name = ?`, marker).Scan(&done).Error; err != nil {
-		return err
-	}
-	if done > 0 {
+	if done {
 		return nil
 	}
 	if err := grantProfilePermissions(db, tenantID); err != nil {
 		return err
 	}
-	return db.Exec(`INSERT INTO schema_markers (name) VALUES (?) ON CONFLICT DO NOTHING`, marker).Error
+	return setMarker(db, marker)
 }
 
 func grantProfilePermissions(db *gorm.DB, tenantID string) error {

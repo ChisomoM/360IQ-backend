@@ -35,7 +35,7 @@ func migrateOnboardingRequests(db *gorm.DB, logger *zap.SugaredLogger) error {
 const onboardingMarker = "onboarding_backfill_v1"
 
 func markDone(db *gorm.DB) error {
-	if err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_markers (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`).Error; err != nil {
+	if err := ensureMarkersTable(db); err != nil {
 		return err
 	}
 	return db.Exec(`INSERT INTO schema_markers (name) VALUES (?) ON CONFLICT DO NOTHING`, onboardingMarker).Error

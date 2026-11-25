@@ -82,6 +82,10 @@ func NewBase(t *testing.T) *gorm.DB {
 	mustMigrate(t, db, &models.User{})
 	mustMigrate(t, db, &models.UserPermissionOverride{}, &models.UserDepartment{})
 	mustMigrate(t, db, &models.Document{}, &models.DocumentDepartment{}, &models.AuditLog{})
+	// the migrations create the one-time-work marker table
+	if err := db.Exec("CREATE TABLE IF NOT EXISTS schema_markers (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())").Error; err != nil {
+		t.Fatalf("schema_markers: %v", err)
+	}
 	// production adds tenant_id to the join table with a migration
 	if err := db.Exec("ALTER TABLE role_permissions ADD COLUMN IF NOT EXISTS tenant_id text").Error; err != nil {
 		t.Fatalf("role_permissions.tenant_id: %v", err)

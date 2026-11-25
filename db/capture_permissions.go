@@ -27,21 +27,18 @@ var captureRoleGrants = map[string][]string{
 // runs again, so a role that an admin later revoked a permission from is not
 // given it back on the next start.
 func EnsureCapturePermissions(db *gorm.DB, tenantID string) error {
-	marker := "capture_permissions:" + tenantID
-	if err := db.Exec(`CREATE TABLE IF NOT EXISTS schema_markers (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())`).Error; err != nil {
+	marker := "capture_permissions_v2:" + tenantID
+	done, err := hasMarker(db, marker)
+	if err != nil {
 		return err
 	}
-	var done int64
-	if err := db.Raw(`SELECT COUNT(*) FROM schema_markers WHERE name = ?`, marker).Scan(&done).Error; err != nil {
-		return err
-	}
-	if done > 0 {
+	if done {
 		return nil
 	}
 	if err := grantCapturePermissions(db, tenantID); err != nil {
 		return err
 	}
-	return db.Exec(`INSERT INTO schema_markers (name) VALUES (?) ON CONFLICT DO NOTHING`, marker).Error
+	return setMarker(db, marker)
 }
 
 func grantCapturePermissions(db *gorm.DB, tenantID string) error {

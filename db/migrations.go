@@ -198,6 +198,10 @@ func RunMigrations(migrationDB *gorm.DB, logger *zap.SugaredLogger) error {
 func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 	logger.Info("Running migrations for unified database...")
 
+	if err := ensureMarkersTable(db); err != nil {
+		return err
+	}
+
 	// Create required PostgreSQL extensions
 	if err := db.Exec("CREATE EXTENSION IF NOT EXISTS \"uuid-ossp\"").Error; err != nil {
 		logger.Warnf("Failed to create uuid-ossp extension: %v", err)

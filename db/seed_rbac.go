@@ -23,6 +23,22 @@ type rolePermEntry struct {
 // role and re-inserts them with tenant_id correctly set. It replaces the GORM
 // Association API which cannot populate the extra tenant_id column.
 func replaceRolePermissions(db *gorm.DB, role models.Role, perms []models.Permission, tenantID string) error {
+	// The system grants are written once per role. Seeding runs again at approval and on every
+	// development start, and must not wipe the ProfileIQ and CaptureIQ grants, grants an admin
+	// added, or ones an admin revoked.
+	marker := "rbac_seed:" + role.ID.String()
+	if done, err := hasMarker(db, marker); err != nil {
+		return err
+	} else if done {
+		return nil
+	}
+	if err := replaceRolePermissionsNow(db, role, perms, tenantID); err != nil {
+		return err
+	}
+	return setMarker(db, marker)
+}
+
+func replaceRolePermissionsNow(db *gorm.DB, role models.Role, perms []models.Permission, tenantID string) error {
 	if err := db.Exec("DELETE FROM role_permissions WHERE role_id = ?", role.ID).Error; err != nil {
 		return err
 	}
