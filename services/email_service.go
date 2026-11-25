@@ -30,7 +30,7 @@ func (s *EmailService) SendHTMLEmail(to, subject, htmlBody string) error {
 func (s *EmailService) send(to, subject, body, contentType string) error {
 	// Skip if no config
 	if s.cfg.SMTPHost == "" || s.cfg.SMTPPort == "" {
-		log.Println("⚠️ SMTP config missing, skipping email send:", subject)
+		log.Printf("⚠️ SMTP config missing, logging email instead\nTo: %s | Subject: %s\nBody:\n%s\n----------------------------------------", to, subject, body)
 		return nil
 	}
 

@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"backend/db"
 	"backend/pkg/response"
 	"net/http"
 
@@ -21,6 +22,9 @@ func ControlHubOnly() echo.MiddlewareFunc {
 			if !ok || level != "360iq_admin" {
 				return c.JSON(http.StatusForbidden, response.Error("360IQ admin access required"))
 			}
+
+			// Inject root DB for ControlHub endpoints since TenantMiddleware skips them
+			c.Set("db", db.GetDB())
 
 			return next(c)
 		}

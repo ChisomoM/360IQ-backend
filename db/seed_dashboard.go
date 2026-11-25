@@ -17,7 +17,7 @@ func SeedDashboardCards(db *gorm.DB, tenantID string, logger *zap.SugaredLogger)
 	// Define card definitions with required permissions
 	cardDefinitions := []models.DashboardCardDefinition{
 		{
-			TenantBaseModel:     models.TenantBaseModel{TenantID: tenantID},
+			TenantID:            tenantID,
 			CardID:              "escalations",
 			Title:               "Escalations & Overdue Items",
 			Description:         "Documents with pending approvals exceeding SLA thresholds",
@@ -32,7 +32,7 @@ func SeedDashboardCards(db *gorm.DB, tenantID string, logger *zap.SugaredLogger)
 			Enabled: true,
 		},
 		{
-			TenantBaseModel:     models.TenantBaseModel{TenantID: tenantID},
+			TenantID:            tenantID,
 			CardID:              "approval_metrics",
 			Title:               "Approval Metrics",
 			Description:         "Key performance indicators for document approvals",
@@ -46,7 +46,7 @@ func SeedDashboardCards(db *gorm.DB, tenantID string, logger *zap.SugaredLogger)
 			Enabled: true,
 		},
 		{
-			TenantBaseModel:     models.TenantBaseModel{TenantID: tenantID},
+			TenantID:            tenantID,
 			CardID:              "bottleneck_analysis",
 			Title:               "Bottleneck Analysis",
 			Description:         "Identifies which workflow stages cause the most delays",

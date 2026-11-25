@@ -24,6 +24,7 @@ import (
 	"backend/modules/documents"
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
+	"backend/modules/onboarding"
 	"backend/modules/rbac"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
@@ -124,6 +125,8 @@ func main() {
 	// These replace the legacy concrete handler types for auth routes and expose
 	// PermissionChecker for future middleware integration.
 	authModuleHandler := auth.NewHandler(auth.NewService(app))
+	onboardingService := onboarding.NewService(app)
+	onboardingHandler := onboarding.NewHandler(onboardingService)
 	_ = users.NewHandler(users.NewService(app)) // ready for route migration
 	_ = rbac.NewService(app)                    // PermissionChecker available for middleware
 
@@ -225,6 +228,7 @@ func main() {
 	router := routes.NewRouter(e, cfg, sugar)
 	router.Setup(
 		authModuleHandler,
+		onboardingHandler,
 		userHandler,
 		documentModuleHandler,
 		roleHandler,

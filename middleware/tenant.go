@@ -39,10 +39,12 @@ func TenantMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 
 			c.Set("tenantID", tenantID)
 
-			// Verify tenant exists in database
+			// Verify tenant exists in database. The default tenant uses a slug id
+			// ("dims") while provisioned tenants use uuids, so compare id as text
+			// and fall back to a case-insensitive name match.
 			var count int64
 			if err := db.GetDB().Model(&models.Tenant{}).
-				Where("id = ?", tenantID).
+				Where("id::text = ? OR LOWER(name) = LOWER(?)", tenantID, tenantID).
 				Count(&count).Error; err != nil || count == 0 {
 				logger.Warnf("Tenant not found: %s", tenantID)
 				return echo.NewHTTPError(404, "Tenant not found")

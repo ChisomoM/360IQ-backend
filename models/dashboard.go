@@ -11,7 +11,8 @@ import (
 // DashboardCardDefinition represents a card template that can be shown on dashboards
 // Visibility is controlled by user permissions, not department/role rules
 type DashboardCardDefinition struct {
-	TenantBaseModel
+	BaseModel
+	TenantID            string `json:"tenant_id" gorm:"uniqueIndex:idx_dashboard_cards_tenant_card;not null"`
 	CardID              string `json:"card_id" gorm:"uniqueIndex:idx_dashboard_cards_tenant_card;not null"`
 	Title               string `json:"title" gorm:"not null"`
 	Description         string `json:"description"`
