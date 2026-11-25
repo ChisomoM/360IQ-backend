@@ -145,6 +145,8 @@ func main() {
 		captureBlobs = &captures.MinioStore{Client: minioClient, Bucket: cfg.MinioBucket}
 	}
 	captureService := captures.NewService(captureAI, captureBlobs)
+	// several environments may share one bucket: CAPTURE_BLOB_PREFIX (for example "uat/") keeps their files, and the orphan sweep, apart
+	captureService.KeyPrefix = os.Getenv("CAPTURE_BLOB_PREFIX")
 	capturesHandler := captures.NewHandler(captureService)
 
 	// Phase 3: Users, RBAC, Auth modules

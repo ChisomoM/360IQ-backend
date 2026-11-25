@@ -35,6 +35,7 @@ const (
 	// it is rejected. A person may be the only one who can listen to it.
 	RetainFailedAudioFor = 24 * time.Hour
 	orphanBlobAge        = 24 * time.Hour
+	maxOrphansPerSweep   = 25
 	processTimeout       = 150 * time.Second
 	staleProcessing      = 6 * time.Minute
 	maxAttempts          = 5
@@ -47,7 +48,9 @@ type Service struct {
 	Blobs             BlobStore
 	Now               func() time.Time
 	RetainFailedAudio time.Duration
-	ProcessTimeout    time.Duration
+	// KeyPrefix names this environment or instance in the shared bucket; the orphan sweep only looks under it.
+	KeyPrefix      string
+	ProcessTimeout time.Duration
 }
 
 // audioCapable is implemented by AI providers that can tell whether any of
@@ -172,7 +175,7 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (c *
 	row.ContentHash = contentHash(in.Method, row.EventName, row.RawText, in.Data)
 	if mime != "" {
 		// the hash in the name keeps a second request with other content from overwriting this file
-		row.MediaKey = blobKey(actor.TenantID, row.ID.String()+"-"+row.ContentHash[:12], mime)
+		row.MediaKey = s.KeyPrefix + blobKey(actor.TenantID, row.ID.String()+"-"+row.ContentHash[:12], mime)
 	}
 
 	// reuse is the answer for a repeated client key: the stored capture, or a
@@ -667,20 +670,45 @@ func (s *Service) PurgeOrphanBlobs(db *gorm.DB) (removed int) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	infos, err := l.List(ctx, "captures/")
-	if err != nil {
+	prefix := s.KeyPrefix + "captures/"
+	infos, err := l.List(ctx, prefix)
+	if err != nil || len(infos) == 0 {
 		return 0
 	}
+	// every key any capture (even a deleted one) refers to, in ONE query that must succeed.
+	// Any error stops the sweep: a failed lookup must never read as "nothing refers to this file".
+	var refs []string
+	if err := clean(db).Unscoped().Model(&models.Capture{}).Where("media_key <> ''").Pluck("media_key", &refs).Error; err != nil {
+		return 0
+	}
+	if len(refs) == 0 {
+		return 0 // a store with files and a database with none is a wrong database, not a store of orphans
+	}
+	referenced := make(map[string]bool, len(refs))
+	for _, k := range refs {
+		referenced[k] = true
+	}
+	var orphans []string
 	for _, in := range infos {
-		if s.Now().Sub(in.Modified) < orphanBlobAge {
+		if !strings.HasPrefix(in.Key, prefix) || referenced[in.Key] || s.Now().Sub(in.Modified) < orphanBlobAge {
 			continue
 		}
+		orphans = append(orphans, in.Key)
+	}
+	// a healthy store has few orphans; many means something is wrong, so a person should look
+	if len(orphans) > maxOrphansPerSweep || (len(infos) >= 20 && len(orphans)*5 > len(infos)) {
+		return 0
+	}
+	for _, k := range orphans {
+		// check again just before deleting: a capture may have been created since the list was read
 		var n int64
-		clean(db).Model(&models.Capture{}).Where("media_key = ?", in.Key).Count(&n)
+		if err := clean(db).Unscoped().Model(&models.Capture{}).Where("media_key = ?", k).Count(&n).Error; err != nil {
+			return removed
+		}
 		if n > 0 {
 			continue
 		}
-		if s.Blobs.Delete(ctx, in.Key) == nil {
+		if s.Blobs.Delete(ctx, k) == nil {
 			removed++
 		}
 	}

@@ -3,6 +3,7 @@ package captures_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -271,5 +272,41 @@ func TestUntouchedProtectedValueIsNeverStored(t *testing.T) {
 	}
 	if n := e.count(&models.ProfileFieldValue{}, "field = 'stated_needs'"); n != 0 {
 		t.Errorf("a flagged value was stored without a decision (%d rows)", n)
+	}
+}
+
+// N1: a failing database query must never turn into "nothing refers to these files".
+func TestOrphanSweepDeletesNothingWhenTheDatabaseFails(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	c := e.card(e.sales)
+	old := e.now.Add(-72 * time.Hour)
+	for _, k := range []string{"captures/tenant-a/a.jpg", "captures/tenant-a/b.jpg"} {
+		e.store.Put(ctx, k, "image/jpeg", jpegBytes)
+		e.store.Modified[k] = old
+	}
+	e.store.Modified[e.reload(c).MediaKey] = old // the real capture's file is old too
+	sqlDB, _ := e.db.DB()
+	sqlDB.Close() // every query now fails
+	if n := e.svc.PurgeOrphanBlobs(e.db); n != 0 {
+		t.Errorf("removed %d files although the database could not be read", n)
+	}
+	if e.store.Count() != 3 {
+		t.Errorf("files left: %d, want all 3", e.store.Count())
+	}
+}
+
+// N1: a sweep that would remove most of the store is refused.
+func TestOrphanSweepRefusesMassDeletion(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	old := e.now.Add(-72 * time.Hour)
+	for i := 0; i < 60; i++ {
+		k := fmt.Sprintf("captures/tenant-a/orphan-%d.jpg", i)
+		e.store.Put(ctx, k, "image/jpeg", jpegBytes)
+		e.store.Modified[k] = old
+	}
+	if n := e.svc.PurgeOrphanBlobs(e.db); n != 0 || e.store.Count() != 60 {
+		t.Errorf("a sweep with no referenced files at all must stop: removed %d, left %d", n, e.store.Count())
 	}
 }
