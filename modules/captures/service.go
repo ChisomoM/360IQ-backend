@@ -628,6 +628,9 @@ func (s *Service) SetTranscript(db *gorm.DB, actor profiles.Actor, id uuid.UUID,
 		if c.Method != MethodVoice {
 			return conflict("only a voice capture takes a transcript")
 		}
+		if c.RawText != "" && c.Segments != "" {
+			return conflict("this recording was already transcribed by the AI; review that transcript instead")
+		}
 		if c.Status != StatusAIFailed && c.Status != StatusNeedsReview {
 			return conflict("this capture is already %s", strings.ToLower(c.Status))
 		}

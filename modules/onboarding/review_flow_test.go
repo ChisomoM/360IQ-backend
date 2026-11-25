@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"time"
 	"testing"
 
 	"backend/db"
@@ -402,5 +403,92 @@ func TestPublicRegistrationRefusedForInactiveTenant(t *testing.T) {
 	f.db.Model(&models.User{}).Where("tenant_id = ?", tenant).Count(&n)
 	if n != 0 {
 		t.Errorf("%d users were created", n)
+	}
+}
+
+// N10: an active company's setup link cannot be resent to a new address (a second super_admin).
+func TestResendRefusedForActiveCompany(t *testing.T) {
+	f := newFlow(t)
+	tenant, token, reqID := f.initiate("Active Co", "owner@active.example")
+	f.claim(token, "a-good-password")
+	f.db.Model(&models.OnboardingRequest{}).Where("tenant_id = ?", tenant).Update("state", "ACTIVE")
+	if err := f.svc.AdminResendInvitation(f.db, reqID.String(), uuid.NewString(), onboarding.ResendInvitationRequest{Email: "second@active.example"}); err == nil {
+		t.Fatal("resending to another address for an active company must be refused")
+	}
+	var n int64
+	f.db.Model(&models.OnboardingInvitation{}).Where("tenant_id = ? AND email = ?", tenant, "second@active.example").Count(&n)
+	if n != 0 {
+		t.Error("an invitation for another address was created")
+	}
+}
+
+// N12: a transition decided on stale data must not overwrite a change made meanwhile.
+func TestTransitionDoesNotOverwriteAConcurrentChange(t *testing.T) {
+	f := newFlow(t)
+	tenant, _, reqID := f.initiate("Race Transition Co", "owner@racetr.example")
+	f.addVerifiedDoc(tenant, reqID)
+	f.db.Model(&models.OnboardingRequest{}).Where("tenant_id = ?", tenant).Update("state", "SUBMITTED")
+	tx := f.db.Begin()
+	if err := tx.Exec("SELECT 1 FROM onboarding_requests WHERE id = ? FOR UPDATE", reqID).Error; err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := f.svc.AdminTransition(f.db, reqID.String(), uuid.NewString(), onboarding.AdminTransitionRequest{State: "APPROVED"})
+		done <- err
+	}()
+	time.Sleep(700 * time.Millisecond)
+	tx.Exec("UPDATE onboarding_requests SET state = 'REJECTED' WHERE id = ?", reqID)
+	tx.Commit()
+	<-done
+	if st := f.request(tenant).State; st != "REJECTED" {
+		t.Errorf("the transition overwrote the concurrent change: state is %s", st)
+	}
+}
+
+// N13: an expired link is recorded as expired even though the claim fails.
+func TestExpiredClaimIsRecordedAsExpired(t *testing.T) {
+	f := newFlow(t)
+	tenant, token, _ := f.initiate("Expired Co", "owner@expired.example")
+	f.db.Model(&models.OnboardingInvitation{}).Where("tenant_id = ?", tenant).Update("expires_at", time.Now().Add(-time.Hour))
+	if code, _ := f.claim(token, "a-good-password"); code == 200 {
+		t.Fatal("an expired link must not be claimable")
+	}
+	var inv models.OnboardingInvitation
+	f.db.Where("tenant_id = ?", tenant).First(&inv)
+	if inv.Status != "EXPIRED" {
+		t.Errorf("status %s, want EXPIRED", inv.Status)
+	}
+}
+
+// N14: re-enabling after a suspension restores only the users that suspension disabled.
+func TestReactivationRestoresOnlyUsersTheSuspensionDisabled(t *testing.T) {
+	f := newFlow(t)
+	tenant, token, reqID := f.initiate("Suspend Co", "owner@suspend.example")
+	f.claim(token, "a-good-password")
+	f.db.Model(&models.OnboardingRequest{}).Where("tenant_id = ?", tenant).Update("state", "ACTIVE")
+	mk := func(email string, active bool) {
+		u := models.User{Email: email, PasswordHash: "x", RoleSlug: "user", AccountType: models.AccountTypeStaff, IsActive: true, IsVerified: true}
+		u.TenantID = tenant
+		if err := f.db.Create(&u).Error; err != nil {
+			t.Fatal(err)
+		}
+		if !active {
+			f.db.Model(&models.User{}).Where("id = ?", u.ID).Update("is_active", false)
+		}
+	}
+	mk("active@suspend.example", true)
+	mk("fired@suspend.example", false) // deliberately disabled by an admin long before
+	adminID := uuid.NewString()
+	for _, st := range []string{"SUSPENDED", "ACTIVE"} {
+		if _, err := f.svc.AdminTransition(f.db, reqID.String(), adminID, onboarding.AdminTransitionRequest{State: st, Notes: "n"}); err != nil {
+			t.Fatalf("%s: %v", st, err)
+		}
+	}
+	if !f.adminUser(tenant, "active@suspend.example").IsActive || !f.adminUser(tenant, "owner@suspend.example").IsActive {
+		t.Error("users the suspension disabled must be enabled again")
+	}
+	if f.adminUser(tenant, "fired@suspend.example").IsActive {
+		t.Error("a user disabled for another reason must stay disabled")
 	}
 }

@@ -840,6 +840,14 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 	}
 
 	err := dbConn.Transaction(func(tx *gorm.DB) error {
+		// Decide on the row as it is now: a claim or another reviewer may have changed it since it was read.
+		var current models.OnboardingRequest
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", request.ID).First(&current).Error; err != nil {
+			return err
+		}
+		if current.State != previousState {
+			return fmt.Errorf("the request changed to %s while you were working; reload and try again", current.State)
+		}
 		if err := tx.Save(&request).Error; err != nil {
 			return err
 		}
@@ -912,10 +920,18 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 		switch req.State {
 		case "SUSPENDED", "DEACTIVATED":
 			tx.Model(&models.Tenant{}).Where("id = ?", request.TenantID).Update("status", "inactive")
-			tx.Model(&models.User{}).Where("tenant_id = ?", request.TenantID).Update("is_active", false)
+			// remember which users this switched off, so reactivation restores exactly those
+			tx.Model(&models.User{}).Where("tenant_id = ? AND is_active", request.TenantID).
+				Updates(map[string]interface{}{"is_active": false, "disabled_by_onboarding": true})
 		case "ACTIVE":
 			if err := syncTenantFromOnboarding(tx, request, true); err != nil {
 				return err
+			}
+			if previousState == "SUSPENDED" {
+				if err := tx.Model(&models.User{}).Where("tenant_id = ? AND disabled_by_onboarding", request.TenantID).
+					Updates(map[string]interface{}{"is_active": true, "disabled_by_onboarding": false}).Error; err != nil {
+					return err
+				}
 			}
 		}
 
@@ -973,10 +989,10 @@ func (s *service) AdminResendInvitation(dbConn *gorm.DB, requestID string, admin
 		return err
 	}
 
+	// Only an unclaimed setup link can be resent, and only before the company is active: resending to
+	// another address for a running company would create a second administrator.
 	switch request.State {
-	case "APPROVED", "ACTIVE":
-	case "REGISTERED", "SUBMITTED", "UNDER_REVIEW", "INFO_REQUESTED", "REJECTED":
-		// the setup link can be resent while nobody has claimed it yet
+	case "REGISTERED", "SUBMITTED", "UNDER_REVIEW", "INFO_REQUESTED", "REJECTED", "APPROVED":
 		var claimed int64
 		dbConn.Model(&models.OnboardingInvitation{}).Where("tenant_id = ? AND status = ?", request.TenantID, "CLAIMED").Count(&claimed)
 		if claimed > 0 {
@@ -1122,6 +1138,8 @@ func (s *service) PreviewInvitation(dbConn *gorm.DB, token string) (*InvitationP
 	return resp, nil
 }
 
+var errLinkExpired = errors.New("link expired")
+
 // ClaimInvitation processes the setup link: it creates or sets up the admin
 // login and marks the invitation CLAIMED. It does not activate the company. The
 // request moves to ACTIVE only when it was already APPROVED by a reviewer; any
@@ -1153,8 +1171,7 @@ func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) e
 			return errors.New("invalid or expired setup token")
 		}
 		if time.Now().After(invite.ExpiresAt) {
-			tx.Model(&invite).Update("status", "EXPIRED")
-			return errors.New("setup link has expired")
+			return errLinkExpired
 		}
 
 		contactEmail := strings.ToLower(strings.TrimSpace(invite.Email))
@@ -1212,6 +1229,11 @@ func (s *service) ClaimInvitation(dbConn *gorm.DB, req ClaimInvitationRequest) e
 		}
 		return nil
 	})
+	if errors.Is(err, errLinkExpired) {
+		// recorded outside the rolled-back transaction, so the link really reads as expired afterwards
+		dbConn.Model(&models.OnboardingInvitation{}).Where("id = ? AND status IN ?", probe.ID, []string{"INVITED", "PENDING_SIGNUP"}).Update("status", "EXPIRED")
+		return errors.New("setup link has expired")
+	}
 	if err != nil {
 		return err
 	}

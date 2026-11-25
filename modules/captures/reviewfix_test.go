@@ -333,3 +333,20 @@ func TestLinkOfferedBecauseOfSameCompanyIsAccepted(t *testing.T) {
 		t.Errorf("linked to %v, want %v", res.PersonID, p.ID)
 	}
 }
+
+// N16: a typed transcript must not replace one the AI already produced.
+func TestTypedTranscriptDoesNotOverwriteAnAITranscript(t *testing.T) {
+	e := newEnv(t)
+	e.ai.Text = func(string) (string, error) { return "", errors.New("extraction down") }
+	c := e.voice(e.sales)
+	if c.Status != captures.StatusAIFailed || e.reload(c).RawText == "" {
+		t.Fatalf("setup: want an AI transcript and a failed extraction, got %s", c.Status)
+	}
+	before := e.reload(c).RawText
+	if _, err := e.svc.SetTranscript(e.db, e.sales, c.ID, "something I typed instead"); err == nil {
+		t.Error("a typed transcript over an AI transcript must be refused")
+	}
+	if e.reload(c).RawText != before {
+		t.Error("the AI transcript was overwritten")
+	}
+}
