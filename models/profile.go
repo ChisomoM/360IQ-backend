@@ -71,3 +71,18 @@ type ProfileMerge struct {
 	UndoneAt   *time.Time `json:"undone_at"`
 	UndoneBy   *uuid.UUID `json:"undone_by" gorm:"type:uuid"`
 }
+
+// PossibleDuplicate is a pair of records that share a contact detail, queued for someone allowed to see
+// contact details. It exists because a user who may not see those details cannot be told about the match.
+type PossibleDuplicate struct {
+	TenantBaseModel
+	EntityType string     `json:"entity_type" gorm:"not null;index"`         // PERSON | COMPANY
+	RecordID   uuid.UUID  `json:"record_id" gorm:"type:uuid;not null;index"` // the record just created
+	OtherID    uuid.UUID  `json:"other_id" gorm:"type:uuid;not null"`        // the existing record it resembles
+	Reason     string     `json:"reason" gorm:"not null"`                    // EMAIL | PHONE | DOMAIN
+	Status     string     `json:"status" gorm:"not null;default:OPEN;index"`
+	CreatedBy  uuid.UUID  `json:"created_by" gorm:"type:uuid"`
+	ResolvedBy *uuid.UUID `json:"resolved_by" gorm:"type:uuid"`
+	ResolvedAt *time.Time `json:"resolved_at"`
+	Resolution string     `json:"resolution"` // MERGED | DISMISSED
+}

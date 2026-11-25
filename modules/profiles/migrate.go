@@ -22,7 +22,7 @@ func Migrate(db *gorm.DB, logger *zap.SugaredLogger) error {
 	if err := db.AutoMigrate(
 		&models.Account{}, &models.BusinessUnit{}, &models.Contact{},
 		&models.PersonCompanyLink{}, &models.ProfileFieldValue{}, &models.ProfileInteraction{},
-		&models.CompanyDocument{}, &models.ProfileMerge{},
+		&models.CompanyDocument{}, &models.ProfileMerge{}, &models.PossibleDuplicate{},
 	); err != nil {
 		return fmt.Errorf("profileiq automigrate: %w", err)
 	}

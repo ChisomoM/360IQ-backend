@@ -155,6 +155,11 @@ func CreatePerson(db *gorm.DB, actor Actor, in PersonInput, opts CreateOptions) 
 		if err := audit(tx, actor, "PROFILE_PERSON_CREATE", "profiles", c.ID, map[string]interface{}{"fields": names, "confirmed_over_duplicates": match.Level == MatchPossible}); err != nil {
 			return err
 		}
+		if err := queueDetailDuplicates(tx, actor, EntityPerson, c.ID, PersonMatchInput{
+			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID,
+		}, CompanyMatchInput{}); err != nil {
+			return err
+		}
 		result = &CreateResult{Outcome: OutcomeCreated, ID: c.ID, Match: match}
 		return nil
 	})

@@ -421,7 +421,9 @@ func MatchCompany(db *gorm.DB, tenantID string, in CompanyMatchInput) (*MatchRes
 	np := NormalizePhone(in.Phone)
 	domains := in.domains()
 	if in.Masked {
-		np, domains = "", nil
+		// phone and email are hidden from this viewer; a company's domain or website is public and still counts
+		np = ""
+		domains = (CompanyMatchInput{Domain: in.Domain, Website: in.Website}).domains()
 	}
 	names := map[string]bool{}
 	if nn != "" {

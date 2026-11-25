@@ -188,6 +188,11 @@ func CreateCompany(db *gorm.DB, actor Actor, in CompanyInput, opts CreateOptions
 		if err := audit(tx, actor, "PROFILE_COMPANY_CREATE", "profiles", a.ID, map[string]interface{}{"fields": names, "confirmed_over_duplicates": match.Level == MatchPossible}); err != nil {
 			return err
 		}
+		if err := queueDetailDuplicates(tx, actor, EntityCompany, a.ID, PersonMatchInput{}, CompanyMatchInput{
+			Name: in.Name, Website: in.Website, Domain: in.Domain, Email: in.Email, Phone: in.Phone, Aliases: in.Aliases,
+		}); err != nil {
+			return err
+		}
 		result = &CreateResult{Outcome: OutcomeCreated, ID: a.ID, Match: match}
 		return nil
 	})

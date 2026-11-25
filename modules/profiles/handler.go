@@ -997,3 +997,53 @@ func (h *Handler) ListMerges(c echo.Context) error {
 	}
 	return c.JSON(http.StatusOK, response.Success(page))
 }
+
+// ListDuplicates returns the possible duplicates queued for people who may see contact details.
+func (h *Handler) ListDuplicates(c echo.Context) error {
+	actor, db, err := actorFrom(c)
+	if err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+	if actor.Masked() {
+		return c.JSON(http.StatusForbidden, response.Error("Not allowed"))
+	}
+	items, err := ListPossibleDuplicates(db, actor)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(items))
+}
+
+// ResolveDuplicate dismisses or merges a queued pair.
+func (h *Handler) ResolveDuplicate(c echo.Context) error {
+	actor, db, err := actorFrom(c)
+	if err != nil {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+	if actor.Masked() {
+		return c.JSON(http.StatusForbidden, response.Error("Not allowed"))
+	}
+	id, err := idParam(c, "id")
+	if err != nil {
+		return fail(c, err)
+	}
+	var body struct {
+		Action     string `json:"action"`
+		SurvivorID string `json:"survivor_id"`
+	}
+	if err := c.Bind(&body); err != nil {
+		return badRequest(c, "Invalid request body")
+	}
+	var survivor *uuid.UUID
+	if body.SurvivorID != "" {
+		sid, err := parseID(body.SurvivorID)
+		if err != nil {
+			return fail(c, err)
+		}
+		survivor = &sid
+	}
+	if err := ResolvePossibleDuplicate(db, actor, id, body.Action, survivor); err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(map[string]bool{"resolved": true}))
+}

@@ -44,6 +44,8 @@ func (r *Router) setupProfileRoutes(api *echo.Group, h *profiles.Handler) {
 	g.POST("/companies/:id/documents", h.LinkCompanyDocument, manage)
 	g.DELETE("/companies/:id/documents/:doc_id", h.UnlinkCompanyDocument, manage)
 
+	g.GET("/duplicates", h.ListDuplicates, merge)
+	g.POST("/duplicates/:id/resolve", h.ResolveDuplicate, merge)
 	g.GET("/merges", h.ListMerges, merge)
 	g.POST("/merges", h.Merge, merge)
 	g.GET("/merges/:id", h.GetMerge, merge)
