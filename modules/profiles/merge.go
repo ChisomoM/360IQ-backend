@@ -361,6 +361,14 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 		{"profile_field_values", "tenant_id = ? AND entity_type = 'PERSON' AND entity_id IN ?", ids, []string{"entity_id", "is_current"}},
 		{"business_units", "tenant_id = ? AND head_contact_id IN ?", ids, []string{"head_contact_id"}},
 	}
+	// CaptureIQ rows that point at the person (the tables exist once CaptureIQ has migrated)
+	captureTables := []string{}
+	for _, t := range []string{"lead_signals", "captures"} {
+		if tx.Migrator().HasTable(t) {
+			captureTables = append(captureTables, t)
+			scopes = append(scopes, scope{t, "tenant_id = ? AND contact_id IN ?", ids, []string{"contact_id"}})
+		}
+	}
 	before, err := captureAll(tx, scopes)
 	if err != nil {
 		return nil, err
@@ -429,6 +437,11 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 	}
 	if err := run("field_sources", clean(tx).Exec("UPDATE profile_field_values SET entity_id = ?, updated_at = ? WHERE tenant_id = ? AND entity_type = 'PERSON' AND entity_id = ? AND deleted_at IS NULL", sID, now, actor.TenantID, mID)); err != nil {
 		return nil, err
+	}
+	for _, t := range captureTables {
+		if err := run(t, clean(tx).Exec("UPDATE "+t+" SET contact_id = ?, updated_at = ? WHERE tenant_id = ? AND contact_id = ?", sID, now, actor.TenantID, mID)); err != nil {
+			return nil, err
+		}
 	}
 	if err := run("business_units", clean(tx).Exec("UPDATE business_units SET head_contact_id = ?, updated_at = ? WHERE tenant_id = ? AND head_contact_id = ? AND deleted_at IS NULL", sID, now, actor.TenantID, mID)); err != nil {
 		return nil, err
@@ -632,6 +645,13 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 		{"business_units", "tenant_id = ? AND account_id IN ?", []interface{}{actor.TenantID, pair}, []string{"account_id"}},
 		{"accounts", "tenant_id = ? AND id <> ? AND parent_account_id IN ?", []interface{}{actor.TenantID, sID, pair}, []string{"parent_account_id"}},
 	}
+	captureTables := []string{}
+	for _, t := range []string{"lead_signals", "captures"} {
+		if tx.Migrator().HasTable(t) {
+			captureTables = append(captureTables, t)
+			scopes = append(scopes, scope{t, "tenant_id = ? AND account_id IN ?", []interface{}{actor.TenantID, pair}, []string{"account_id"}})
+		}
+	}
 	before, err := captureAll(tx, scopes)
 	if err != nil {
 		return nil, err
@@ -735,6 +755,11 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 	}
 	if err := run("documents", clean(tx).Exec("UPDATE company_documents SET account_id = ?, updated_at = ? WHERE tenant_id = ? AND account_id = ? AND deleted_at IS NULL", sID, now, actor.TenantID, mID)); err != nil {
 		return nil, err
+	}
+	for _, t := range captureTables {
+		if err := run(t, clean(tx).Exec("UPDATE "+t+" SET account_id = ?, updated_at = ? WHERE tenant_id = ? AND account_id = ?", sID, now, actor.TenantID, mID)); err != nil {
+			return nil, err
+		}
 	}
 	if err := run("business_units", clean(tx).Exec("UPDATE business_units SET account_id = ?, updated_at = ? WHERE tenant_id = ? AND account_id = ? AND deleted_at IS NULL", sID, now, actor.TenantID, mID)); err != nil {
 		return nil, err
@@ -907,6 +932,10 @@ func humanTable(t string) string {
 		return "documents"
 	case "business_units":
 		return "business units"
+	case "lead_signals":
+		return "lead signals"
+	case "captures":
+		return "captures"
 	case "contacts":
 		return "people"
 	case "accounts":

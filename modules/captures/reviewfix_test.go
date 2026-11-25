@@ -11,6 +11,8 @@ import (
 	"backend/models"
 	"backend/modules/captures"
 	"backend/modules/profiles"
+
+	"github.com/google/uuid"
 )
 
 // H1: a late AI result must not resurrect a rejected capture.
@@ -209,5 +211,38 @@ func TestSameClientKeyDifferentUsersAndTenantsNeverCollide(t *testing.T) {
 	}
 	if e.store.Count() != 3 {
 		t.Errorf("three separate files expected, got %d", e.store.Count())
+	}
+}
+
+// M3: lead signals and capture references follow a merge, and come back on undo.
+func TestMergeMovesSignalsAndCaptureRefsAndUndoRestores(t *testing.T) {
+	e := newEnv(t)
+	form := func(first, last string) *captures.ConfirmResult {
+		r, err := e.svc.SubmitForm(e.db, e.admin, captures.FormInput{ClientKey: key(), Values: map[string]string{"person_first_name": first, "person_last_name": last, "need": "pumps"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	a, b := form("Alpha", "Surname"), form("Zed", "Othername")
+	merge, err := profiles.MergePeople(e.db, e.admin, *a.PersonID, *b.PersonID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(&models.LeadSignal{}, "contact_id = ?", *b.PersonID); n != 0 {
+		t.Errorf("%d signals still point at the merged person", n)
+	}
+	if n := e.count(&models.Capture{}, "contact_id = ?", *b.PersonID); n != 0 {
+		t.Errorf("%d captures still point at the merged person", n)
+	}
+	if n := e.count(&models.LeadSignal{}, "contact_id = ?", *a.PersonID); n < 2 {
+		t.Errorf("survivor should hold both persons' signals, has %d", n)
+	}
+	id, _ := uuid.Parse(merge.ID)
+	if _, err := profiles.UndoMerge(e.db, e.admin, id); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.count(&models.Capture{}, "contact_id = ?", *b.PersonID); n != 1 {
+		t.Errorf("undo must give the capture back, got %d", n)
 	}
 }
