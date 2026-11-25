@@ -256,6 +256,30 @@ func mapToBusinessUnitDTO(bu *models.BusinessUnit) *BusinessUnitDTO {
 	}
 }
 
+// validateRefs makes sure the owner and parent company belong to the tenant, so
+// another tenant's ids can neither be stored nor read back through Preload.
+func validateRefs(db *gorm.DB, tenantID string, ownerID, parentID, selfID *uuid.UUID) error {
+	fresh := db.Session(&gorm.Session{NewDB: true})
+	if ownerID != nil {
+		var n int64
+		fresh.Model(&models.User{}).Where("tenant_id = ? AND id = ?", tenantID, *ownerID).Count(&n)
+		if n == 0 {
+			return errors.New("invalid owner_id: no such user")
+		}
+	}
+	if parentID != nil {
+		if selfID != nil && *parentID == *selfID {
+			return errors.New("a company cannot be its own parent")
+		}
+		var n int64
+		fresh.Model(&models.Account{}).Where("tenant_id = ? AND id = ? AND merged_into_id IS NULL", tenantID, *parentID).Count(&n)
+		if n == 0 {
+			return errors.New("invalid parent_account_id: no such company")
+		}
+	}
+	return nil
+}
+
 // Service Implementation
 func (s *service) CreateAccount(db *gorm.DB, tenantID string, req CreateAccountRequest) (*AccountDTO, error) {
 	if err := validateAccountReq(req); err != nil {
@@ -278,6 +302,10 @@ func (s *service) CreateAccount(db *gorm.DB, tenantID string, req CreateAccountR
 			return nil, fmt.Errorf("invalid parent_account_id: %w", err)
 		}
 		parentAccountID = &uid
+	}
+
+	if err := validateRefs(db, tenantID, ownerID, parentAccountID, nil); err != nil {
+		return nil, err
 	}
 
 	tagsJSON := "[]"
@@ -435,6 +463,10 @@ func (s *service) UpdateAccount(db *gorm.DB, id string, req CreateAccountRequest
 			return nil, fmt.Errorf("invalid parent_account_id: %w", err)
 		}
 		parentAccountID = &uid
+	}
+
+	if err := validateRefs(db, account.TenantID, ownerID, parentAccountID, &account.ID); err != nil {
+		return nil, err
 	}
 
 	tagsJSON := "[]"

@@ -253,3 +253,28 @@ func countRows(t *testing.T, db *gorm.DB, model interface{}, where string, args 
 	}
 	return n
 }
+
+// H4: another tenant's user or company cannot be set as owner or parent.
+func TestAccountOwnerAndParentMustBelongToTenant(t *testing.T) {
+	e := setup(t)
+	foreignUser := testdb.User(t, e.db, "tenant-b", "user")
+	foreign := models.Account{TenantID: "tenant-b", Name: "Foreign Co", Status: "ACTIVE", Aliases: "[]", Sites: "[]", Tags: "[]"}
+	foreign.ID = uuid.New()
+	if err := e.db.Create(&foreign).Error; err != nil {
+		t.Fatal(err)
+	}
+	for name, payload := range map[string]string{
+		"owner":  `{"name":"Mine","owner_id":"` + foreignUser.ID.String() + `"}`,
+		"parent": `{"name":"Mine","parent_account_id":"` + foreign.ID.String() + `"}`,
+	} {
+		code, body := e.call(t, e.h.CreateAccount, "POST", "", payload, e.admin)
+		if code < 400 || strings.Contains(body, "Foreign Co") {
+			t.Errorf("%s: want a refusal that leaks nothing, got %d %s", name, code, body)
+		}
+	}
+	var n int64
+	e.db.Model(&models.Account{}).Where("tenant_id = ? AND name = ?", tenant, "Mine").Count(&n)
+	if n != 0 {
+		t.Error("nothing may be created")
+	}
+}
