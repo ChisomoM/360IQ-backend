@@ -144,10 +144,15 @@ func (s *TenantService) OnboardTenant(name, tenantID, tenantType, primaryColor, 
 	// Seed RBAC system roles (super_admin, admin, user) for this tenant.
 	// No demo admin — the real admin is created below with the provided credentials.
 	// Non-fatal: use a savepoint so a failure does not abort the transaction.
-	seedTx.SavePoint("before_rbac_seed")
+	// A tenant without roles and grants is unusable, so a failure here fails the whole onboarding and
+	// removes what was created, instead of leaving a tenant nobody can log in to.
 	if err := db.SeedRBACRedesign(seedTx, tenantID, s.cfg, s.logger, false); err != nil {
-		seedTx.RollbackTo("before_rbac_seed")
-		s.logger.Warnf("[OnboardTenant] RBAC seed warning for %s: %v", tenantID, err)
+		s.logger.Errorf("[OnboardTenant] RBAC seed FAILED for %s: %v", tenantID, err)
+		seedTx.Rollback()
+		seedCommitted = true // already rolled back
+		uDB.Unscoped().Where("tenant_id = ?", tenantID).Delete(&models.OnboardingRequest{})
+		uDB.Unscoped().Where("id = ?", tenant.ID).Delete(&models.Tenant{})
+		return fmt.Errorf("failed to set up roles and permissions for the new tenant: %w", err)
 	}
 
 	// 3.5 Create Default Departments: Finance, HR, Procurement.

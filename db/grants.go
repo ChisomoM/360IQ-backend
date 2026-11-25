@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"log"
 	"strings"
 
 	"gorm.io/gorm"
@@ -35,16 +36,43 @@ func GrantAppRole(migrationDB *gorm.DB, appUser string) error {
 		return nil
 	}
 	r := quoteIdent(appUser)
-	for _, stmt := range []string{
+	stmts := []string{
 		fmt.Sprintf("GRANT USAGE ON SCHEMA public TO %s", r),
-		fmt.Sprintf("GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO %s", r),
-		fmt.Sprintf("GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO %s", r),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO %s", r),
 		fmt.Sprintf("ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO %s", r),
-	} {
+	}
+	for _, stmt := range stmts {
 		if err := migrationDB.Exec(stmt).Error; err != nil {
 			return fmt.Errorf("grant to app role: %w", err)
 		}
+	}
+	// Only objects the migration role owns can be granted on. Others are logged, never fatal:
+	// another owner (a superuser-created table, an extension) is that owner's to grant.
+	var tables []struct{ Name string }
+	migrationDB.Raw(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) = current_user`).Scan(&tables)
+	for _, t := range tables {
+		priv := "SELECT, INSERT, UPDATE, DELETE"
+		if t.Name == "audit_logs" {
+			priv = "SELECT, INSERT" // the audit trail is append-only for the application
+		}
+		if err := migrationDB.Exec(fmt.Sprintf("GRANT %s ON %s TO %s", priv, quoteIdent(t.Name), r)).Error; err != nil {
+			log.Printf("[Migrations] could not grant on table %s to the app role: %v", t.Name, err)
+		}
+	}
+	var seqs []struct{ Name string }
+	migrationDB.Raw(`SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind = 'S' AND pg_get_userbyid(c.relowner) = current_user`).Scan(&seqs)
+	for _, q := range seqs {
+		if err := migrationDB.Exec(fmt.Sprintf("GRANT USAGE, SELECT ON SEQUENCE %s TO %s", quoteIdent(q.Name), r)).Error; err != nil {
+			log.Printf("[Migrations] could not grant on sequence %s to the app role: %v", q.Name, err)
+		}
+	}
+	var notOwned int64
+	migrationDB.Raw(`SELECT COUNT(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r','p') AND pg_get_userbyid(c.relowner) <> current_user`).Scan(&notOwned)
+	if notOwned > 0 {
+		log.Printf("[Migrations] %d public tables are owned by another role and were not granted to the app role", notOwned)
 	}
 	return nil
 }

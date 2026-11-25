@@ -157,3 +157,64 @@ func OpenProduction(t *testing.T) *gorm.DB {
 	})
 	return db
 }
+
+// Roles is a database with separate migration and application roles, like production.
+type Roles struct {
+	Migration *gorm.DB // owns every table; not a superuser
+	App       *gorm.DB // no ownership, only what GrantAppRole gives it
+	Root      *gorm.DB // the superuser, for setting up odd situations
+	AppUser   string
+}
+
+// OpenRoles creates a database owned by a non-superuser migration role and an
+// application role with no privileges of its own. The caller migrates as Migration,
+// runs db.GrantAppRole, and serves requests as App.
+func OpenRoles(t *testing.T) *Roles {
+	t.Helper()
+	dsn := URL(t)
+	root, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	id := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	name, mig, app := "t_"+id, "m_"+id, "a_"+id
+	for _, q := range []string{
+		"CREATE ROLE " + mig + " LOGIN", "CREATE ROLE " + app + " LOGIN",
+		"CREATE DATABASE " + name + " TEMPLATE template0 ENCODING 'UTF8' OWNER " + mig,
+	} {
+		if err := root.Exec(q).Error; err != nil {
+			t.Skipf("cannot create roles or database: %v", err)
+		}
+	}
+	u, _ := url.Parse(dsn)
+	connect := func(user string) *gorm.DB {
+		c := *u
+		c.Path = "/" + name
+		c.User = url.User(user)
+		g, err := gorm.Open(postgres.Open(c.String()), &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
+		if err != nil {
+			t.Fatalf("connect as %s: %v", user, err)
+		}
+		return g
+	}
+	admin := connect(u.User.Username())
+	admin.Exec("ALTER SCHEMA public OWNER TO " + mig)
+	if sqlDB, err := admin.DB(); err == nil {
+		sqlDB.Close()
+	}
+	r := &Roles{Migration: connect(mig), App: connect(app), Root: connect(u.User.Username()), AppUser: app}
+	t.Cleanup(func() {
+		for _, g := range []*gorm.DB{r.Migration, r.App, r.Root} {
+			if sqlDB, err := g.DB(); err == nil {
+				sqlDB.Close()
+			}
+		}
+		root.Exec("DROP DATABASE IF EXISTS " + name + " WITH (FORCE)")
+		root.Exec("DROP ROLE IF EXISTS " + mig)
+		root.Exec("DROP ROLE IF EXISTS " + app)
+		if sqlDB, err := root.DB(); err == nil {
+			sqlDB.Close()
+		}
+	})
+	return r
+}
