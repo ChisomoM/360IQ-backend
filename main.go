@@ -245,6 +245,10 @@ func main() {
 		sugar.Fatalf("Failed to run CaptureIQ migrations: %v", err)
 	}
 
+	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
+		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
+	}
+
 	// Run seeding (In development and staging)
 	if cfg.Env == "development" || cfg.Env == "staging" {
 		if err := db.Seed(migrationDB, cfg, sugar); err != nil {
