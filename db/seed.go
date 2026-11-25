@@ -10,7 +10,7 @@ import (
 
 	// "time"
 
-	// "github.com/google/uuid"
+	"github.com/google/uuid"
 	"go.uber.org/zap"
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
@@ -45,7 +45,11 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 
 	// Seed RBAC redesign (3 system roles + 28 permissions).
 	// The default tenant is the only one that gets the demo admin account.
-	if err := SeedRBACRedesign(db, tenantID, cfg, logger, true); err != nil {
+	if _, err := uuid.Parse(tenantID); err != nil && rolePermissionTenantType(db) == "uuid" {
+		// role_permissions.tenant_id is a uuid on the migrated schema, so a slug such as "dims"
+		// cannot be stored there. Say so once instead of failing half way through the seed.
+		logger.Infof("DEFAULT_TENANT_ID %q is not a uuid: role grants cannot be stored for it on this schema, so the RBAC seed is skipped. Use a uuid for the default tenant.", tenantID)
+	} else if err := SeedRBACRedesign(db, tenantID, cfg, logger, true); err != nil {
 		logger.Warnf("Failed to seed RBAC redesign: %v", err)
 		// Don't fail completely if RBAC seed fails
 	}
