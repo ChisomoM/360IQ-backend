@@ -14,11 +14,15 @@ func TestNewCaptureAIUsesOnlyConfiguredKeysAndNeverBuiltInOnes(t *testing.T) {
 	if NewCaptureAI(AIConfig{}) != nil {
 		t.Fatal("no keys means not configured, not a built-in key")
 	}
-	ai := NewCaptureAI(AIConfig{Provider: "claude", GeminiKey: "g", ClaudeKey: "c", GeminiModel: "m1", ClaudeModel: "m2"})
+	ai := NewCaptureAI(AIConfig{GeminiKey: "g", ClaudeKey: "c", GeminiModel: "m1", ClaudeModel: "m2"})
 	if ai == nil || len(ai.text) != 2 {
 		t.Fatalf("%+v", ai)
 	}
 	if _, ok := ai.text[0].(*ClaudeClient); !ok {
+		t.Error("claude goes first by default")
+	}
+	chosen := NewCaptureAI(AIConfig{Provider: "gemini", GeminiKey: "g", ClaudeKey: "c", GeminiModel: "m1", ClaudeModel: "m2"})
+	if _, ok := chosen.text[0].(*GeminiClient); !ok {
 		t.Error("the configured provider goes first")
 	}
 	only := NewCaptureAI(AIConfig{GeminiKey: "g", GeminiModel: "m"})

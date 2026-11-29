@@ -79,11 +79,11 @@ func truncateText(text string) string {
 
 // Summarize asks the AI to produce a structured summary of the document text.
 func (s *AIService) Summarize(ctx context.Context, text, docTitle, docType string) (*DocumentSummary, error) {
-	prompt := fmt.Sprintf(`You are a document intelligence assistant for a university document management system.
+	prompt := fmt.Sprintf(`You are a document intelligence assistant for 360IQ, a client intelligence and relationship management platform.
 Analyse the following document and return ONLY a JSON object with these exact fields:
 - "summary": a concise 2-4 sentence summary
 - "key_points": an array of 3-7 key takeaways
-- "doc_type": the detected document type (e.g. "policy", "report", "memo", "minutes", "financial", "academic")
+- "doc_type": the detected document type (e.g. "policy", "report", "memo", "minutes", "financial", "contract")
 - "language": the primary language (e.g. "English")
 
 
@@ -160,12 +160,12 @@ Document Content:
 // Chat handles conversational AI requests with optional document context.
 func (s *AIService) Chat(ctx context.Context, userMessage string, conversationHistory []map[string]string) (string, error) {
 	// Build conversation context
-	systemPrompt := `You are a helpful AI assistant for a university document management system (360IQ).
+	systemPrompt := `You are a helpful AI assistant for 360IQ, a client intelligence and relationship management platform.
 You assist users with:
 - Summarizing and analyzing documents
-- Answering questions about university policies and procedures
+- Answering questions about company policies and procedures
 - Providing insights from stored documents
-- General office document management questions
+- General questions about client documents such as proposals and contracts
 
 Be concise, helpful, and professional. If you don't know something, say so honestly.`
 
@@ -197,7 +197,7 @@ Be concise, helpful, and professional. If you don't know something, say so hones
 // The AI can ask clarifying questions, provide insights, and engage naturally with the document.
 func (s *AIService) ChatWithDocument(ctx context.Context, userMessage string, docTitle string, docType string, docContent string, conversationHistory []map[string]string) (string, error) {
 	// Build system prompt that includes document awareness
-	systemPrompt := fmt.Sprintf(`You are a helpful document analysis assistant for a university document management system (360IQ).
+	systemPrompt := fmt.Sprintf(`You are a helpful document analysis assistant for 360IQ, a client intelligence and relationship management platform.
 You are currently analyzing and discussing the following document:
 
 Document Title: %s
@@ -270,7 +270,7 @@ type PredictiveAnalysisResult struct {
 
 // GeneratePredictiveAnalysis asks the AI to analyze chart data and generate predictive insights.
 func (s *AIService) GeneratePredictiveAnalysis(ctx context.Context, chartDataSummary, documentInfo, metricsContext string) (*PredictiveAnalysisResult, error) {
-	prompt := fmt.Sprintf(`You are a data analytics and business intelligence expert. Based on the following chart/spreadsheet data from a document management system, analyze patterns and generate predictive insights.
+	prompt := fmt.Sprintf(`You are a data analytics and business intelligence expert. Based on the following chart/spreadsheet data from 360IQ, analyze patterns and generate predictive insights.
 
 Return ONLY a valid JSON object with these exact fields:
 - "summary": a concise 2-3 sentence summary of the data and key trends identified

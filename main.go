@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	"backend/external/clients"
 	"backend/global"
 	"backend/handlers"
+	"backend/internal/llm"
 	"backend/modules/accounts"
 	"backend/modules/captures"
 	"backend/modules/profiles"
@@ -134,7 +136,7 @@ func main() {
 	var captureAI captures.AI
 	if ai := clients.NewCaptureAI(clients.AIConfig{
 		Provider: cfg.AIProvider, GeminiKey: cfg.GeminiApiKey, ClaudeKey: cfg.ClaudeApiKey,
-		GeminiModel: captureGeminiModel(cfg), ClaudeModel: "claude-sonnet-4-6",
+		GeminiModel: selectGeminiModel(cfg), ClaudeModel: "claude-sonnet-4-6",
 	}); ai != nil {
 		captureAI = ai
 	} else {
@@ -164,17 +166,21 @@ func main() {
 	iq360AdminService := services.NewIQ360AdminService(cfg, sugar)
 	tenantHandler := handlers.NewTenantHandler(tenantService, iq360AdminService, uploadService, cfg.MinioMetaBucket)
 	// API keys come only from configuration; a missing key makes calls fail with ErrNotConfigured.
-	// AIModel in .env only applies to Gemini; Claude always uses its own default model.
+	// Claude goes first unless AI_PROVIDER=gemini. AI_MODEL only applies to Gemini;
+	// Claude always uses its own default model.
 	claudeModel := "claude-sonnet-4-6"
-	geminiModel := "gemini-2.5-flash"
-	if cfg.AIModel != "" && (cfg.AIProvider == "gemini" || cfg.AIProvider == "") {
-		geminiModel = cfg.AIModel
-	}
+	geminiModel := selectGeminiModel(cfg)
 
 	claudeClient := clients.NewClaudeClient(cfg.ClaudeApiKey, claudeModel)
 	geminiClient := clients.NewGeminiClient(cfg.GeminiApiKey, geminiModel)
-	aiService := services.NewAIService(services.NewFallbackClient(claudeClient, geminiClient))
-	sugar.Infof("AI service initialised (primary=claude/%s fallback=gemini/%s)", claudeModel, geminiModel)
+	var primary, secondary services.AIClient = claudeClient, geminiClient
+	primaryName, secondaryName := "claude/"+claudeModel, "gemini/"+geminiModel
+	if strings.EqualFold(cfg.AIProvider, "gemini") {
+		primary, secondary = secondary, primary
+		primaryName, secondaryName = secondaryName, primaryName
+	}
+	aiService := services.NewAIService(services.NewFallbackClient(primary, secondary))
+	sugar.Infof("AI service initialised (primary=%s fallback=%s)", primaryName, secondaryName)
 	extractionService := services.NewExtractionService(minioClient, cfg)
 	aiHandler := handlers.NewAIHandler(documentService, extractionService, aiService)
 
@@ -245,6 +251,10 @@ func main() {
 	}
 	if err := captures.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run CaptureIQ migrations: %v", err)
+	}
+	// AI cost ledger (ai_calls).
+	if err := llm.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run AI ledger migrations: %v", err)
 	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
@@ -347,9 +357,9 @@ func main() {
 	sugar.Info("Server exited")
 }
 
-// captureGeminiModel is the Gemini model for CaptureIQ: AI_MODEL when the provider is Gemini, else the default.
-func captureGeminiModel(cfg *config.Config) string {
-	if cfg.AIModel != "" && (cfg.AIProvider == "gemini" || cfg.AIProvider == "") {
+// selectGeminiModel is the Gemini model: AI_MODEL when the provider is Gemini, else the default.
+func selectGeminiModel(cfg *config.Config) string {
+	if cfg.AIModel != "" && strings.EqualFold(cfg.AIProvider, "gemini") {
 		return cfg.AIModel
 	}
 	return "gemini-2.5-flash"

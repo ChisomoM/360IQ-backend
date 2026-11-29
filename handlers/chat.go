@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
 	"net/http"
@@ -24,6 +25,20 @@ func NewChatHandler(chatService *services.ChatService, logger *zap.SugaredLogger
 		chatService: chatService,
 		logger:      logger,
 	}
+}
+
+// loadActor loads the authenticated user from the tenant database, the same way
+// the AI handlers do before calling CanAccessDocument.
+func (h *ChatHandler) loadActor(c echo.Context, tenantDB *gorm.DB) (*models.User, bool) {
+	userIDStr, ok := c.Get("user_id").(string)
+	if !ok || userIDStr == "" {
+		return nil, false
+	}
+	var actor models.User
+	if err := tenantDB.First(&actor, "id = ?", userIDStr).Error; err != nil {
+		return nil, false
+	}
+	return &actor, true
 }
 
 // SearchRequest represents a document search request
@@ -59,8 +74,13 @@ func (h *ChatHandler) Search(c echo.Context) error {
 		"limit", req.Limit,
 	)
 
+	actor, ok := h.loadActor(c, tenantDB)
+	if !ok {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
 	// Perform search
-	results, err := h.chatService.SearchDocuments(tenantDB, req.Query, req.Limit)
+	results, err := h.chatService.SearchDocuments(tenantDB, actor, req.Query, req.Limit)
 	if err != nil {
 		h.logger.Errorw("Search failed",
 			"error", err.Error(),
@@ -104,8 +124,13 @@ func (h *ChatHandler) Details(c echo.Context) error {
 		"documentID", req.DocumentID,
 	)
 
+	actor, ok := h.loadActor(c, tenantDB)
+	if !ok {
+		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
+	}
+
 	// Get document context
-	details, err := h.chatService.GetDocumentContext(tenantDB, req.DocumentID, tenantID)
+	details, err := h.chatService.GetDocumentContext(tenantDB, actor, req.DocumentID, tenantID)
 	if err != nil {
 		h.logger.Errorw("Failed to get document details",
 			"error", err.Error(),

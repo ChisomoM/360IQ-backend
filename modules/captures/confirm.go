@@ -740,9 +740,10 @@ func (e *engine) signals() error {
 		if it.Skip || !it.Confirmed {
 			continue
 		}
+		captureID := e.c.ID
 		s := models.LeadSignal{
 			TenantBaseModel: models.TenantBaseModel{TenantID: e.actor.TenantID},
-			CaptureID:       e.c.ID, ItemID: it.ID, SignalType: it.Spec.Signal, Field: it.Spec.Key, ProfileField: it.Spec.Profile,
+			CaptureID: &captureID, OriginKind: models.SignalOriginCapture, OriginID: captureID, ItemID: it.ID, SignalType: it.Spec.Signal, Field: it.Spec.Key, ProfileField: it.Spec.Profile,
 			Value: it.Value, SourceType: e.c.Method, SourceTrust: SourceTrust(e.c.Method, it.Basis), TrustBasis: it.Basis,
 			AIConfidence: it.Conf, Origin: it.Origin, LeadSource: e.c.EventName,
 			CapturedAt: e.c.CreatedAt, ConfirmedAt: now, ConfirmedBy: e.actor.UserID,

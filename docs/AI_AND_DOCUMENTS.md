@@ -112,13 +112,14 @@ Requires: `request_ai_insights` permission
 - `400` — Bad request
 - `403` — Forbidden (visibility or permission)
 - `404` — Not found
-- `503` — AI service unavailable (Gemini/OpenAI down)
+- `503` — AI service unavailable
 
 ---
 
 ## AI Configuration
-Uses **Gemini 2.5 Flash** by default (via `.env` `AI_PROVIDER=gemini`).
-AI service uses Claude as primary provider with Gemini automatic fallback.
+Uses **Claude** (`claude-sonnet-4-6`, Anthropic API) by default, with automatic fallback to Gemini (`gemini-2.5-flash`).
+Set `CLAUDE_API_KEY` in `.env`. `GEMINI_API_KEY` enables the fallback and voice transcription, which Claude cannot do.
+`AI_PROVIDER=gemini` puts Gemini first; `AI_MODEL` then picks the Gemini model.
 
 Supported file types: `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`
 Max input: 12,000 characters (auto-truncated)

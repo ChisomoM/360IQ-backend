@@ -1,0 +1,26 @@
+{
+  "id": "msg_fallback_1",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-sonnet-5-5",
+  "content": [
+    {
+      "type": "fallback",
+      "from": {"model": "claude-sonnet-5-5"},
+      "to": {"model": "claude-sonnet-5"},
+      "trigger": {"type": "refusal", "category": "cyber"}
+    },
+    {"type": "text", "text": "Served by the fallback."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "stop_details": null,
+  "usage": {
+    "input_tokens": 40,
+    "output_tokens": 12,
+    "iterations": [
+      {"type": "message", "input_tokens": 20, "output_tokens": 0, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+      {"type": "fallback_message", "model": "claude-sonnet-5", "input_tokens": 20, "output_tokens": 12, "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    ]
+  }
+}

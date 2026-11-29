@@ -62,11 +62,25 @@ type Config struct {
 	JWTSecret string
 
 	// AI Configuration (Block 3 — Document Intelligence)
-	AIProvider   string // "openai" | "gemini" | "claude"
-	AIModel      string // e.g. "gpt-4o-mini", "gemini-2.0-flash", "claude-sonnet-4-5"
+	AIProvider   string // "claude" (default when empty) | "gemini"
+	AIModel      string // Gemini model, used only when AIProvider is "gemini"
 	OpenAIApiKey string
 	GeminiApiKey string
 	ClaudeApiKey string
+
+	// Claude provider port (internal/llm). Model roles fall back to
+	// llm.DefaultRoles when empty.
+	ClaudeBaseURL     string // optional, for a proxy or tests
+	AIModelLoop       string
+	AIModelExtract    string
+	AIModelClassify   string
+	ClaudeMaxRetries  string // integer; empty means 2
+	ClaudeTimeoutSecs string // integer; empty means 90
+
+	// Speech-to-text (internal/stt), self-hosted Whisper on CPU. Empty base URL disables voice.
+	WhisperBaseURL string
+	WhisperModel   string
+	WhisperAPIKey  string
 
 	// Google OAuth Configuration (for Google Calendar integration)
 	GoogleClientID         string
@@ -201,6 +215,17 @@ func Load() (*Config, error) {
 		OpenAIApiKey: getEnv("OPENAI_API_KEY"),
 		GeminiApiKey: getEnv("GEMINI_API_KEY"),
 		ClaudeApiKey: getEnv("CLAUDE_API_KEY"),
+
+		ClaudeBaseURL:     getEnv("CLAUDE_BASE_URL"),
+		AIModelLoop:       getEnv("AI_MODEL_LOOP"),
+		AIModelExtract:    getEnv("AI_MODEL_EXTRACT"),
+		AIModelClassify:   getEnv("AI_MODEL_CLASSIFY"),
+		ClaudeMaxRetries:  getEnv("CLAUDE_MAX_RETRIES"),
+		ClaudeTimeoutSecs: getEnv("CLAUDE_TIMEOUT_SECONDS"),
+
+		WhisperBaseURL: getEnv("WHISPER_BASE_URL"),
+		WhisperModel:   getEnv("WHISPER_MODEL"),
+		WhisperAPIKey:  getEnv("WHISPER_API_KEY"),
 
 		// Google OAuth
 		GoogleClientID:         getEnv("GOOGLE_CLIENT_ID"),

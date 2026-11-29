@@ -46,12 +46,21 @@ type Capture struct {
 	Result      string     `json:"-" gorm:"type:text"` // JSON, stored so a repeated confirm returns the same answer
 }
 
-// LeadSignal is one confirmed fact from a capture, kept with everything ValueIQ
+// Where a LeadSignal came from.
+const (
+	SignalOriginCapture  = "CAPTURE"
+	SignalOriginResearch = "RESEARCH"
+	SignalOriginDocument = "DOCUMENT"
+)
+
+// LeadSignal is one confirmed fact from a capture, research finding or document, kept with everything ValueIQ
 // needs later: what, how sure, where from, how far to trust it, when, and about whom.
 type LeadSignal struct {
 	TenantBaseModel
-	CaptureID    uuid.UUID  `json:"capture_id" gorm:"type:uuid;not null;uniqueIndex:ux_lead_signals_item,priority:1"`
-	ItemID       string     `json:"item_id" gorm:"not null;uniqueIndex:ux_lead_signals_item,priority:2"` // field id within the capture
+	CaptureID    *uuid.UUID `json:"capture_id" gorm:"type:uuid"`                                          // set only for signals that came from a capture
+	OriginKind   string     `json:"origin_kind" gorm:"not null;index"` // SignalOriginCapture | SignalOriginResearch | SignalOriginDocument
+	OriginID     uuid.UUID  `json:"origin_id" gorm:"type:uuid;not null"`
+	ItemID       string     `json:"item_id" gorm:"not null"` // field id within the origin; unique per (tenant_id, origin_kind, origin_id, item_id), index ux_lead_signals_origin_item is created in modules/captures/migrate.go
 	SignalType   string     `json:"signal_type" gorm:"not null;index"`                                   // PERSON_DETAIL | COMPANY_DETAIL | NEED | BUDGET | TIMELINE | CONNECTION | NEXT_STEP | NOTE
 	Field        string     `json:"field" gorm:"not null"`                                               // capture key, e.g. person_email
 	ProfileField string     `json:"profile_field"`                                                       // profile field it was applied to, if any

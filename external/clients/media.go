@@ -156,7 +156,7 @@ type TextCompleter interface {
 
 // AIConfig names the provider settings for CaptureIQ. A provider with no key is not used.
 type AIConfig struct {
-	Provider    string // "gemini" | "claude" | "" (gemini first)
+	Provider    string // "claude" | "gemini" | "" (claude first)
 	GeminiKey   string
 	ClaudeKey   string
 	GeminiModel string
@@ -196,12 +196,12 @@ func NewCaptureAI(cfg AIConfig) *CaptureAI {
 		ai.text = append(ai.text, c)
 		ai.media = append(ai.media, c)
 	}
-	if strings.EqualFold(cfg.Provider, "claude") {
-		addClaude()
+	if strings.EqualFold(cfg.Provider, "gemini") {
 		addGemini()
+		addClaude()
 	} else {
-		addGemini()
 		addClaude()
+		addGemini()
 	}
 	if len(ai.text) == 0 {
 		return nil

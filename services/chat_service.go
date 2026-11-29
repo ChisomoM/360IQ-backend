@@ -4,6 +4,7 @@ import (
 	"backend/external/clients"
 	"backend/models"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -40,6 +41,10 @@ func NewChatService(
 		logger:               logger,
 	}
 }
+
+// ErrChatDocumentNotFound is returned for a missing document and for one the
+// actor may not access, so callers cannot tell the two apart.
+var ErrChatDocumentNotFound = errors.New("document not found")
 
 // SearchResult represents a single search result
 type SearchResult struct {
@@ -85,7 +90,11 @@ type EntityResult struct {
 
 // SearchDocuments performs full-text search on documents
 // Uses title, description, and category fields
-func (s *ChatService) SearchDocuments(db *gorm.DB, query string, limit int) (*SearchResponse, error) {
+// Only documents the actor may open are returned (ApplyDocumentVisibilityFilter).
+func (s *ChatService) SearchDocuments(db *gorm.DB, actor *models.User, query string, limit int) (*SearchResponse, error) {
+	if actor == nil {
+		return nil, fmt.Errorf("acting user is required")
+	}
 	if query == "" {
 		return nil, fmt.Errorf("search query cannot be empty")
 	}
@@ -109,7 +118,10 @@ func (s *ChatService) SearchDocuments(db *gorm.DB, query string, limit int) (*Se
 	// For production, consider PostgreSQL full-text search or vector embeddings
 	searchPattern := "%" + query + "%"
 
-	result := db.Where("title ILIKE ? OR description ILIKE ? OR category ILIKE ?", searchPattern, searchPattern, searchPattern).
+	// The visibility filter is applied to its own session so its OR clauses are
+	// grouped and cannot widen the search condition below.
+	visible := ApplyDocumentVisibilityFilter(db.Session(&gorm.Session{}), actor)
+	result := visible.Where("(title ILIKE ? OR description ILIKE ? OR category ILIKE ?)", searchPattern, searchPattern, searchPattern).
 		Preload("Owner").
 		Preload("Owner.Department").
 		Limit(limit).
@@ -129,7 +141,7 @@ func (s *ChatService) SearchDocuments(db *gorm.DB, query string, limit int) (*Se
 	results := make([]SearchResult, len(documents))
 	for i, doc := range documents {
 		ownerName := ""
-		if doc.OwnerID != uuid.Nil {
+		if doc.OwnerID != uuid.Nil && doc.Owner != nil {
 			ownerName = fmt.Sprintf("%s %s", doc.Owner.FirstName, doc.Owner.LastName)
 		}
 
@@ -158,10 +170,16 @@ func (s *ChatService) SearchDocuments(db *gorm.DB, query string, limit int) (*Se
 }
 
 // GetDocumentContext retrieves full document context including summary and entities
-func (s *ChatService) GetDocumentContext(db *gorm.DB, documentID string, tenantID string) (*DocumentDetails, error) {
+// An unknown document and one the actor may not open give the same error, so
+// existence is not revealed. Access is checked before any text extraction or AI call.
+func (s *ChatService) GetDocumentContext(db *gorm.DB, actor *models.User, documentID string, tenantID string) (*DocumentDetails, error) {
 	s.logger.Infow("Getting document context",
 		"documentID", documentID,
 	)
+
+	if actor == nil {
+		return nil, ErrChatDocumentNotFound
+	}
 
 	// Parse and fetch document
 	doc, err := s.documentService.GetDocument(db, parseStringToUUID(documentID), nil)
@@ -170,12 +188,23 @@ func (s *ChatService) GetDocumentContext(db *gorm.DB, documentID string, tenantI
 			"error", err.Error(),
 			"documentID", documentID,
 		)
-		return nil, fmt.Errorf("document not found: %w", err)
+		return nil, ErrChatDocumentNotFound
+	}
+
+	if !CanAccessDocument(db, actor, doc) {
+		s.logger.Warnw("Document context denied",
+			"documentID", documentID,
+			"userID", actor.ID.String(),
+		)
+		return nil, ErrChatDocumentNotFound
 	}
 
 	ownerName := ""
 	if doc.OwnerID != uuid.Nil {
-		ownerName = fmt.Sprintf("%s %s", doc.Owner.FirstName, doc.Owner.LastName)
+		var owner models.User
+		if err := db.First(&owner, "id = ?", doc.OwnerID).Error; err == nil {
+			ownerName = fmt.Sprintf("%s %s", owner.FirstName, owner.LastName)
+		}
 	}
 
 	// Extract text from document
@@ -310,6 +339,16 @@ func (s *ChatService) AddDocumentToCalendar(
 			"error", err.Error(),
 			"documentID", req.DocumentID,
 		)
+		return &AddToCalendarResponse{
+			Success: false,
+			Message: "Document not found",
+		}, nil
+	}
+
+	// The event copies the document title, type and category, so the user must be
+	// able to open the document. Same answer as a missing document.
+	var actor models.User
+	if err := db.First(&actor, "id = ?", userID).Error; err != nil || !CanAccessDocument(db, &actor, doc) {
 		return &AddToCalendarResponse{
 			Success: false,
 			Message: "Document not found",
