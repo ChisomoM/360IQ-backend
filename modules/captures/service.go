@@ -7,7 +7,10 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
+	"math"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +24,7 @@ import (
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
 // Defaults.
@@ -33,9 +37,27 @@ const (
 	orphanBlobAge        = 24 * time.Hour
 	maxOrphansPerSweep   = 25
 	processTimeout       = 150 * time.Second
-	staleProcessing      = 6 * time.Minute
-	maxAttempts          = 5
+	// staleProcessing must stay above processTimeout. With a queue, the task's
+	// timeout must be above processTimeout too.
+	staleProcessing = 6 * time.Minute
+	maxAttempts     = 5
+	queueTimeout    = 10 * time.Second
+	maxStaleChecks  = 500
 )
+
+// TaskName is the name of the background task that reads a capture. The queue's
+// handler for it calls ProcessTask.
+const TaskName = "captures.process"
+
+// Dispatcher is a background queue for the AI step. A key identifies one
+// request to read one capture; it holds no content.
+type Dispatcher interface {
+	// Enqueue queues the key. Queueing a key that is already waiting or running
+	// does nothing.
+	Enqueue(ctx context.Context, tenantID, key string) error
+	// Pending returns those of keys that are waiting or running.
+	Pending(ctx context.Context, tenantID string, keys []string) ([]string, error)
+}
 
 // Service holds the dependencies of CaptureIQ. LLM reads notes, transcripts and
 // card images (Claude); STT turns recordings into text. Either may be nil when
@@ -49,6 +71,10 @@ type Service struct {
 	// KeyPrefix names this environment or instance in the shared bucket; the orphan sweep only looks under it.
 	KeyPrefix      string
 	ProcessTimeout time.Duration
+	// Dispatch, when set, runs the AI step in the background: Submit, Retry and
+	// SetTranscript return the capture as PROCESSING. When nil the AI step runs
+	// before they return. Set it before serving requests.
+	Dispatch Dispatcher
 }
 
 // AIAvailable reports whether a model is configured to read captures.
@@ -241,17 +267,66 @@ func clampTZ(m int) int {
 	return m
 }
 
-// Submit creates a capture and runs the AI on it before returning.
+// Submit creates a capture and starts the AI on it: in the background when
+// Dispatch is set, otherwise before returning.
 func (s *Service) Submit(db *gorm.DB, actor profiles.Actor, in CreateInput) (*models.Capture, error) {
 	c, existing, err := s.Create(db, actor, in)
 	if err != nil {
 		return nil, err
 	}
 	if !existing {
-		s.process(db, c)
-		return s.load(db, actor.TenantID, c.ID)
+		return s.start(db, c)
+	}
+	// A repeated request for a capture nothing has started on may follow a
+	// restart between the commit and the enqueue: queue it again. A job already
+	// there is kept, and a failure is left to reapStale.
+	if s.queued() && c.Status == StatusProcessing && c.AIAttempts == 0 {
+		_ = s.enqueue(c)
 	}
 	return c, nil
+}
+
+// queued reports whether the AI step goes to the background queue. With no model
+// configured there is nothing to wait for, so the outcome is recorded at once.
+func (s *Service) queued() bool { return s.Dispatch != nil && s.AIAvailable() }
+
+// taskKey identifies one request to read a capture. It includes the attempts
+// used so far, so a retry is never mistaken for the job of an earlier attempt.
+func taskKey(id uuid.UUID, attempts int) string { return id.String() + ":" + strconv.Itoa(attempts) }
+
+func parseTaskKey(key string) (uuid.UUID, int, bool) {
+	a, b, found := strings.Cut(key, ":")
+	id, err := uuid.Parse(a)
+	n, nerr := strconv.Atoi(b)
+	return id, n, found && err == nil && nerr == nil && n >= 0
+}
+
+func (s *Service) enqueue(c *models.Capture) error {
+	ctx, cancel := context.WithTimeout(context.Background(), queueTimeout)
+	defer cancel()
+	return s.Dispatch.Enqueue(ctx, c.TenantID, taskKey(c.ID, c.AIAttempts))
+}
+
+// start runs or queues the AI step of a capture that has just become PROCESSING
+// and returns the capture as it then is. The capture is already stored, so a
+// queue that refuses it marks it failed for the person to retry at once.
+func (s *Service) start(db *gorm.DB, c *models.Capture) (*models.Capture, error) {
+	if !s.queued() {
+		s.process(db, c)
+	} else if err := s.enqueue(c); err != nil {
+		slog.Warn("captures: could not queue the AI step", "capture_id", c.ID, "error", err)
+		if err := s.interrupt(clean(db).Where("tenant_id = ? AND id = ? AND ai_attempts = ?", c.TenantID, c.ID, c.AIAttempts)); err != nil {
+			return nil, err
+		}
+	}
+	return s.load(db, c.TenantID, c.ID)
+}
+
+// interrupt marks the matching captures that are still PROCESSING as failed and
+// open to a retry.
+func (s *Service) interrupt(q *gorm.DB) error {
+	return q.Model(&models.Capture{}).Where("status = ?", StatusProcessing).
+		Updates(map[string]interface{}{"status": StatusAIFailed, "ai_status": AIFailed, "ai_error": "interrupted", "updated_at": s.Now()}).Error
 }
 
 func (s *Service) load(db *gorm.DB, tenant string, id uuid.UUID) (*models.Capture, error) {
@@ -265,7 +340,7 @@ func (s *Service) load(db *gorm.DB, tenant string, id uuid.UUID) (*models.Captur
 	return &c, nil
 }
 
-// Retry runs the AI again on a capture whose AI step failed.
+// Retry starts the AI again on a capture whose AI step failed.
 func (s *Service) Retry(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.Capture, error) {
 	s.reapStale(db, actor.TenantID)
 	c, err := s.load(db, actor.TenantID, id)
@@ -275,55 +350,160 @@ func (s *Service) Retry(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*model
 	if c.AIAttempts >= maxAttempts {
 		return nil, conflict("this capture has been retried too many times; finish it by hand")
 	}
-	res := clean(db).Model(&models.Capture{}).Where("tenant_id = ? AND id = ? AND status = ?", actor.TenantID, id, StatusAIFailed).
-		Updates(map[string]interface{}{"status": StatusProcessing, "updated_at": s.Now()})
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return nil, conflict("this capture is not waiting for a retry")
-	}
-	if err := audit(db, actor, "CAPTURE_RETRY", id, map[string]interface{}{"attempt": c.AIAttempts + 1}); err != nil {
+	err = clean(db).Transaction(func(tx *gorm.DB) error {
+		// the attempts condition keeps the queue key in step with the row
+		res := clean(tx).Model(&models.Capture{}).
+			Where("tenant_id = ? AND id = ? AND status = ? AND ai_attempts = ?", actor.TenantID, id, StatusAIFailed, c.AIAttempts).
+			Updates(map[string]interface{}{"status": StatusProcessing, "updated_at": s.Now()})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return conflict("this capture is not waiting for a retry")
+		}
+		return audit(tx, actor, "CAPTURE_RETRY", id, map[string]interface{}{"attempt": c.AIAttempts + 1})
+	})
+	if err != nil {
 		return nil, err
 	}
 	c.Status = StatusProcessing
-	s.process(db, c)
-	return s.load(db, actor.TenantID, id)
+	return s.start(db, c)
 }
 
-// reapStale marks captures whose processing was interrupted (a restart) as failed so they can be retried.
+// reapStale marks captures whose processing was interrupted (a restart) as
+// failed so they can be retried. With a queue, a capture whose job is still
+// waiting or running is left alone however long it has been.
 func (s *Service) reapStale(db *gorm.DB, tenant string) {
-	clean(db).Model(&models.Capture{}).
-		Where("tenant_id = ? AND status = ? AND updated_at < ?", tenant, StatusProcessing, s.Now().Add(-staleProcessing)).
-		Updates(map[string]interface{}{"status": StatusAIFailed, "ai_status": AIFailed, "ai_error": "interrupted"})
+	cutoff := s.Now().Add(-staleProcessing)
+	stale := func() *gorm.DB {
+		return clean(db).Where("tenant_id = ? AND status = ? AND updated_at < ?", tenant, StatusProcessing, cutoff)
+	}
+	if s.Dispatch == nil {
+		_ = s.interrupt(stale())
+		return
+	}
+	var rows []models.Capture
+	if err := stale().Select("id", "ai_attempts").Order("updated_at").Limit(maxStaleChecks).Find(&rows).Error; err != nil || len(rows) == 0 {
+		return
+	}
+	// the live job may be waiting to take the next attempt, or may have taken the current one
+	keys := make([]string, 0, 2*len(rows))
+	for _, r := range rows {
+		keys = append(keys, taskKey(r.ID, r.AIAttempts))
+		if r.AIAttempts > 0 {
+			keys = append(keys, taskKey(r.ID, r.AIAttempts-1))
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), queueTimeout)
+	defer cancel()
+	pending, err := s.Dispatch.Pending(ctx, tenant, keys)
+	if err != nil {
+		slog.Warn("captures: could not check the queue", "error", err)
+		return // unknown is not interrupted
+	}
+	live := map[uuid.UUID]bool{}
+	for _, k := range pending {
+		if id, _, ok := parseTaskKey(k); ok {
+			live[id] = true
+		}
+	}
+	for _, r := range rows {
+		if !live[r.ID] {
+			_ = s.interrupt(stale().Where("id = ? AND ai_attempts = ?", r.ID, r.AIAttempts))
+		}
+	}
 }
 
-// process runs the AI steps and stores the outcome. It never returns an error:
-// every failure leaves the capture AI_FAILED with the raw material intact.
+// claim takes the next AI attempt of a PROCESSING capture whose attempt count n
+// satisfies from <= n < below. It returns the new count, or 0 when there is
+// nothing to take.
+func (s *Service) claim(db *gorm.DB, tenant string, id uuid.UUID, from, below int) (int, error) {
+	var attempt int
+	err := clean(db).Raw(`UPDATE captures SET ai_attempts = ai_attempts + 1, updated_at = ?
+		WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL AND status = ? AND ai_attempts >= ? AND ai_attempts < ?
+		RETURNING ai_attempts`, s.Now(), tenant, id, StatusProcessing, from, below).Scan(&attempt).Error
+	return attempt, err
+}
+
+// process runs the AI step before returning. Every failure leaves the capture
+// AI_FAILED with the raw material intact.
+func (s *Service) process(db *gorm.DB, c *models.Capture) {
+	attempt, err := s.claim(db, c.TenantID, c.ID, 0, math.MaxInt32)
+	if err != nil || attempt == 0 {
+		return // no longer processing
+	}
+	_ = s.run(context.Background(), db, c, attempt) // an unstored outcome is picked up by reapStale
+}
+
+var errNotStored = errors.New("captures: could not read or store the capture")
+
+// ProcessTask is the queue's handler for TaskName: it runs the AI step for one
+// key. delivery is 1 the first time the job runs and grows when an earlier run of
+// the same job ended in an error or its process died.
+//
+// It is safe to call more than once: a key made when the capture had used n
+// attempts may take attempt n+1, and only a redelivery may take over from an
+// earlier run of itself. A returned error asks for redelivery; it never carries
+// content. When ctx is cancelled (shutdown) the attempt is given back.
+func (s *Service) ProcessTask(ctx context.Context, db *gorm.DB, tenantID, key string, delivery int) error {
+	id, from, ok := parseTaskKey(key)
+	if !ok || tenantID == "" {
+		return nil // can never succeed
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// SQL logging off: a failed or slow statement would print the capture's content
+	db = db.Session(&gorm.Session{NewDB: true, Logger: logger.Discard})
+	below := from + max(delivery, 1)
+	attempt, err := s.claim(db, tenantID, id, from, min(below, maxAttempts))
+	if err != nil {
+		return errNotStored
+	}
+	if attempt == 0 {
+		// Nothing to do (finished, rejected, or taken by another run), unless a
+		// run of this job died on the last allowed attempt.
+		if err := s.interrupt(clean(db).Where("tenant_id = ? AND id = ? AND ai_attempts >= ? AND ai_attempts < ?", tenantID, id, max(from, maxAttempts), below)); err != nil {
+			return errNotStored
+		}
+		return nil
+	}
+	c, err := s.load(db, tenantID, id) // after the claim: an earlier attempt may have stored a transcript
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return errNotStored
+	}
+	return s.run(ctx, db, c, attempt)
+}
+
+// run does the AI work of a claimed attempt and stores the outcome. No database
+// transaction is open during a model call. It returns an error only when the
+// outcome was not stored or parent was cancelled.
 //
 // Every write is conditioned on the capture still being PROCESSING for this
 // attempt, so a result that arrives after the capture was rejected, reaped or
 // retried is discarded instead of resurrecting it.
-func (s *Service) process(db *gorm.DB, c *models.Capture) {
-	ctx, cancel := context.WithTimeout(context.Background(), s.ProcessTimeout)
+func (s *Service) run(parent context.Context, db *gorm.DB, c *models.Capture, attempt int) error {
+	ctx, cancel := context.WithTimeout(parent, s.ProcessTimeout)
 	defer cancel()
-	var attempt int
-	clean(db).Raw("UPDATE captures SET ai_attempts = ai_attempts + 1 WHERE id = ? AND status = ? RETURNING ai_attempts", c.ID, StatusProcessing).Scan(&attempt)
-	if attempt == 0 {
-		return // no longer processing
-	}
 	mine := func() *gorm.DB {
-		return clean(db).Model(&models.Capture{}).Where("id = ? AND status = ? AND ai_attempts = ?", c.ID, StatusProcessing, attempt)
+		return clean(db).Model(&models.Capture{}).Where("tenant_id = ? AND id = ? AND status = ? AND ai_attempts = ?", c.TenantID, c.ID, StatusProcessing, attempt)
+	}
+	store := func(values map[string]interface{}) error {
+		values["updated_at"] = s.Now()
+		if mine().Updates(values).Error != nil {
+			return errNotStored
+		}
+		return nil
 	}
 
-	fail := func(code, aiStatus string) {
-		mine().Updates(map[string]interface{}{
-			"status": StatusAIFailed, "ai_status": aiStatus, "ai_error": code, "updated_at": s.Now(),
-		})
+	fail := func(code, aiStatus string) error {
+		return store(map[string]interface{}{"status": StatusAIFailed, "ai_status": aiStatus, "ai_error": code})
 	}
 	if !s.AIAvailable() {
-		fail("not_configured", AIUnavailable)
-		return
+		return fail("not_configured", AIUnavailable)
 	}
 
 	var ext *Extraction
@@ -340,21 +520,24 @@ func (s *Service) process(db *gorm.DB, c *models.Capture) {
 		err = ErrInvalidOutput
 	}
 	if errors.Is(err, errSuperseded) {
-		return
+		return nil
 	}
 	if err != nil {
+		if errors.Is(parent.Err(), context.Canceled) {
+			// the worker is stopping, which says nothing about the capture: give the attempt back
+			if err := store(map[string]interface{}{"ai_attempts": attempt - 1}); err != nil {
+				return err
+			}
+			return parent.Err()
+		}
 		code := classify(err)
 		if code == "transcription_unavailable" {
-			fail(code, AIUnavailable)
-		} else {
-			fail(code, AIFailed)
+			return fail(code, AIUnavailable)
 		}
-		return
+		return fail(code, AIFailed)
 	}
 	b, _ := json.Marshal(ext)
-	mine().Updates(map[string]interface{}{
-		"status": StatusNeedsReview, "ai_status": AIOK, "ai_error": "", "extraction": string(b), "updated_at": s.Now(),
-	})
+	return store(map[string]interface{}{"status": StatusNeedsReview, "ai_status": AIOK, "ai_error": "", "extraction": string(b)})
 }
 
 // errSuperseded means the capture changed (rejected, retried) while the AI worked.
@@ -658,12 +841,11 @@ func (s *Service) SetTranscript(db *gorm.DB, actor profiles.Actor, id uuid.UUID,
 		return nil, err
 	}
 	if s.AIAvailable() && c.Status == StatusAIFailed && c.AIAttempts < maxAttempts {
-		res := clean(db).Model(&models.Capture{}).Where("id = ? AND status = ?", id, StatusAIFailed).
+		res := clean(db).Model(&models.Capture{}).Where("id = ? AND status = ? AND ai_attempts = ?", id, StatusAIFailed, c.AIAttempts).
 			Updates(map[string]interface{}{"status": StatusProcessing, "updated_at": s.Now()})
 		if res.Error == nil && res.RowsAffected == 1 {
 			c.Status = StatusProcessing
-			s.process(db, c)
-			return s.load(db, actor.TenantID, id)
+			return s.start(db, c)
 		}
 	}
 	return c, nil

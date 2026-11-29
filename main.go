@@ -19,6 +19,7 @@ import (
 	"backend/modules/accounts"
 	"backend/modules/agents"
 	"backend/modules/captures"
+	"backend/modules/agents/tools"
 	"backend/modules/docknow"
 	"backend/modules/profiles"
 	"backend/modules/proposals"
@@ -147,12 +148,13 @@ func main() {
 	// the cost ledger, the price table and the model roles. With no key set,
 	// calls fail with a not_configured error and features degrade to manual work.
 	roles := llm.RolesFromEnv(os.Getenv)
-	llmClient := llm.NewAnthropic(llm.AnthropicConfig{
+	// Traced adds OpenTelemetry spans; with no exporter configured they go nowhere.
+	llmClient := llm.Traced(llm.NewAnthropic(llm.AnthropicConfig{
 		APIKey:     cfg.ClaudeApiKey,
 		BaseURL:    cfg.ClaudeBaseURL,
 		Timeout:    time.Duration(intOr(cfg.ClaudeTimeoutSecs, 90)) * time.Second,
 		MaxRetries: intOr(cfg.ClaudeMaxRetries, 2),
-	}, llm.NewDBLedger(db.GetDB(), sugar), llm.NewStaticPrices(sugar), roles)
+	}, llm.NewDBLedger(db.GetDB(), sugar), llm.NewStaticPrices(sugar), roles), roles)
 	if llmClient.Configured() {
 		sugar.Infof("Claude configured (loop=%s extract=%s classify=%s)", roles.Loop, roles.Extract, roles.Classify)
 	} else {
@@ -217,9 +219,14 @@ func main() {
 	}
 	proposalsHandler := proposals.NewHandler(proposalService)
 
-	// Agent runtime: durable runs on River. Definitions are registered by features (Wave 3).
+	// Agent runtime: durable runs on River. The shared read tools are registered
+	// here; features register their agents and propose tools.
+	agentRegistry := agents.NewRegistry()
+	if err := tools.Register(agentRegistry, tools.Deps{Documents: docknowService}); err != nil {
+		sugar.Fatalf("Failed to register agent tools: %v", err)
+	}
 	agentEngine := &agents.Engine{
-		Registry:      agents.NewRegistry(),
+		Registry:      agentRegistry,
 		LLM:           llmClient,
 		Models:        roles,
 		Proposals:     proposalService,
@@ -384,6 +391,13 @@ func main() {
 	}); err != nil {
 		sugar.Fatalf("Failed to register the media sweep: %v", err)
 	}
+	// Captures are read in the background, so saving one returns at once.
+	if err := agentEngine.HandleTask(captures.TaskName, agents.TaskOptions{}, func(ctx context.Context, t agents.Task) error {
+		return captureService.ProcessTask(ctx, db.GetDB(), t.TenantID, t.Key, t.Delivery)
+	}); err != nil {
+		sugar.Fatalf("Failed to register capture processing: %v", err)
+	}
+	captureService.Dispatch = agentEngine.TaskQueue(captures.TaskName)
 	if err := agentEngine.StartWorkers(context.Background()); err != nil {
 		sugar.Fatalf("Failed to start agent workers: %v", err)
 	}

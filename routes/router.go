@@ -5,6 +5,7 @@ import (
 	internalMiddleware "backend/middleware"
 	"backend/modules/accounts"
 	"backend/modules/admin"
+	"backend/modules/agents"
 	"backend/modules/ai"
 	"backend/modules/analytics"
 	"backend/modules/audit"
@@ -175,6 +176,7 @@ func (r *Router) Setup(
 	r.setupProfileRoutes(api, profilesHandler)
 	r.setupCaptureRoutes(api, capturesHandler)
 	r.SetupProposalRoutes(api, proposalsHandler)
+	r.SetupReportRoutes(api, agents.NewReportHandler())
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

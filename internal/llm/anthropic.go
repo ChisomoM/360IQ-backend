@@ -184,6 +184,11 @@ func (a *Anthropic) resolveModel(req TurnRequest) string {
 	return ""
 }
 
+// maxFetchContentTokens caps how much of one fetched page enters the context,
+// so a very large page cannot use up a run's budget. The API applies it
+// approximately, and not to binary content such as PDFs.
+const maxFetchContentTokens = 30_000
+
 // buildParams maps a TurnRequest to Beta Messages params. It validates the
 // request and returns a fatal *Error for combinations the API rejects.
 func buildParams(req TurnRequest, model string) (anthropic.BetaMessageNewParams, error) {
@@ -222,11 +227,17 @@ func buildParams(req TurnRequest, model string) (anthropic.BetaMessageNewParams,
 			}})
 		}
 		if s.MaxFetches > 0 {
-			tools = append(tools, anthropic.BetaToolUnionParam{OfWebFetchTool20260209: &anthropic.BetaWebFetchTool20260209Param{
-				MaxUses:        anthropic.Int(s.MaxFetches),
-				AllowedDomains: s.AllowedDomains,
-				BlockedDomains: s.BlockedDomains,
-			}})
+			fetch := &anthropic.BetaWebFetchTool20260209Param{
+				MaxUses:          anthropic.Int(s.MaxFetches),
+				MaxContentTokens: anthropic.Int(maxFetchContentTokens),
+				AllowedDomains:   s.AllowedDomains,
+				BlockedDomains:   s.BlockedDomains,
+			}
+			// the API rejects citations together with an output schema
+			if req.OutputSchema == nil {
+				fetch.Citations = anthropic.BetaCitationsConfigParam{Enabled: anthropic.Bool(true)}
+			}
+			tools = append(tools, anthropic.BetaToolUnionParam{OfWebFetchTool20260209: fetch})
 		}
 	}
 

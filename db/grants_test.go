@@ -1,9 +1,10 @@
 package db
 
 import (
-	"os"
 	"strings"
 	"testing"
+
+	"backend/internal/testdb"
 
 	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
@@ -14,10 +15,7 @@ import (
 // Two roles: the migration role creates a table, the app role has no access
 // until GrantAppRole runs; tables created afterwards are covered by default privileges.
 func TestGrantAppRoleGivesAppRolePrivileges(t *testing.T) {
-	dsn := os.Getenv("TEST_DATABASE_URL")
-	if dsn == "" {
-		t.Skip("TEST_DATABASE_URL not set")
-	}
+	dsn := testdb.URL(t)
 	mig, err := gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Discard})
 	if err != nil {
 		t.Fatal(err)

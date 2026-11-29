@@ -187,7 +187,10 @@ func (h *Handler) CreateLead(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.Success(res))
 }
 
-// CreateNote stores a typed or dictated note and reads it.
+// CreateNote stores a typed or dictated note and starts reading it. Like the
+// other create calls and Retry it answers 200 with the capture as it now is:
+// PROCESSING while a background queue reads it (the client polls Get), or
+// already NEEDS_REVIEW or AI_FAILED.
 func (h *Handler) CreateNote(c echo.Context) error {
 	rc, err := h.ctx(c)
 	if err != nil {
@@ -243,10 +246,10 @@ func (h *Handler) createFile(c echo.Context, method string, max int64) error {
 	return c.JSON(http.StatusOK, response.Success(h.svc.View(rc.db, rc.actor, cp, nil, nil)))
 }
 
-// CreateCard stores a card photo and reads it.
+// CreateCard stores a card photo and starts reading it.
 func (h *Handler) CreateCard(c echo.Context) error { return h.createFile(c, MethodCard, MaxImageBytes) }
 
-// CreateVoice stores a voice debrief, transcribes it and reads the transcript.
+// CreateVoice stores a voice debrief and starts transcribing and reading it.
 func (h *Handler) CreateVoice(c echo.Context) error {
 	return h.createFile(c, MethodVoice, MaxAudioBytes)
 }
@@ -287,11 +290,11 @@ func (h *Handler) Get(c echo.Context) error {
 	if err != nil {
 		return unauthorized(c)
 	}
+	h.svc.reapStale(rc.db, rc.actor.TenantID) // before the load, so the answer shows the result
 	cp, err := h.load(c, rc)
 	if err != nil {
 		return fail(c, rc, err)
 	}
-	h.svc.reapStale(rc.db, rc.actor.TenantID)
 	return c.JSON(http.StatusOK, response.Success(h.svc.View(rc.db, rc.actor, cp, optUUID(c.QueryParam("person_id")), optUUID(c.QueryParam("company_id")))))
 }
 
@@ -428,7 +431,7 @@ func (h *Handler) Reject(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.Success(map[string]bool{"rejected": true}))
 }
 
-// Retry runs the AI again on a failed capture.
+// Retry starts the AI again on a failed capture.
 func (h *Handler) Retry(c echo.Context) error {
 	rc, cp, err := h.writable(c)
 	if err != nil {

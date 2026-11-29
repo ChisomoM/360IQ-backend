@@ -1,6 +1,7 @@
 package agents
 
-// queue.go (Q1): the River client that carries agent runs and periodic jobs.
+// queue.go (Q1): the River client that carries agent runs, periodic jobs and
+// background tasks (queue_tasks.go).
 //
 // River lives on its own small pgx pool. Runs are stored with GORM first and
 // enqueued right after the commit; River cannot share a GORM transaction, so
@@ -36,6 +37,9 @@ type QueueConfig struct {
 	// Each run uses the app's GORM pool (25 connections) for short queries, so
 	// keep it well below that. Default 4.
 	MaxWorkers int
+	// TaskWorkers is the number of background tasks (HandleTask) worked at once
+	// in this process, apart from MaxWorkers. Default 4.
+	TaskWorkers int
 	// PerTenantLimit is the number of RUNNING runs one tenant may have at once.
 	// A job over the limit is snoozed briefly. Default 2.
 	PerTenantLimit int
@@ -66,6 +70,9 @@ func (c QueueConfig) qWithDefaults() QueueConfig {
 	}
 	if c.MaxWorkers <= 0 {
 		c.MaxWorkers = 4
+	}
+	if c.TaskWorkers <= 0 {
+		c.TaskWorkers = 4
 	}
 	if c.PerTenantLimit <= 0 {
 		c.PerTenantLimit = 2
@@ -140,6 +147,9 @@ type qState struct {
 	periodic map[string]func(ctx context.Context) error
 	started  bool
 	stopped  bool
+
+	taskMu sync.RWMutex
+	tasks  map[string]qTask
 }
 
 var errQNoQueue = errors.New("agents: queue not opened (call OpenQueue first)")
@@ -181,7 +191,7 @@ func (e *Engine) OpenQueue(ctx context.Context, db *gorm.DB, cfg QueueConfig) er
 		return fmt.Errorf("agents: open queue pool: %w", err)
 	}
 
-	q := &qState{cfg: cfg, db: db, pool: pool, log: cfg.Logger, periodic: map[string]func(context.Context) error{}}
+	q := &qState{cfg: cfg, db: db, pool: pool, log: cfg.Logger, periodic: map[string]func(context.Context) error{}, tasks: map[string]qTask{}}
 	workers := river.NewWorkers()
 	if err := river.AddWorkerSafely[qRunArgs](workers, &qRunWorker{e: e, q: q}); err != nil {
 		pool.Close()
@@ -191,10 +201,15 @@ func (e *Engine) OpenQueue(ctx context.Context, db *gorm.DB, cfg QueueConfig) er
 		pool.Close()
 		return err
 	}
+	if err := river.AddWorkerSafely[qTaskArgs](workers, &qTaskWorker{q: q}); err != nil {
+		pool.Close()
+		return err
+	}
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{
 		Queues: map[string]river.QueueConfig{
 			qRunQueue:      {MaxWorkers: cfg.MaxWorkers},
 			qPeriodicQueue: {MaxWorkers: 2},
+			qTaskQueue:     {MaxWorkers: cfg.TaskWorkers},
 		},
 		Workers:              workers,
 		JobTimeout:           cfg.JobTimeout,

@@ -7,10 +7,9 @@ import (
 	"github.com/labstack/echo/v4"
 )
 
-// AI routes need documents.read. docs/AI_AND_DOCUMENTS.md names request_ai_insights,
-// but that code is not in the permission catalogue (db/seed_rbac.go), so requiring it
-// would lock out everyone except super_admin. Per-document visibility is still
-// enforced in the handlers.
+// AI routes need documents.read. There is no separate AI permission in the
+// catalogue (db/seed_rbac.go). Per-document visibility is still enforced in the
+// handlers.
 func (r *Router) setupAIRoutes(api *echo.Group, h ai.Handler) {
 	readDocs := internalMiddleware.RequirePermission("documents.read")
 

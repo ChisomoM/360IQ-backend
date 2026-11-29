@@ -70,7 +70,9 @@ func newEnv(t *testing.T) *env {
 	if err := db.AutoMigrate(&models.AgentStep{}); err != nil {
 		t.Fatal(err)
 	}
-	reviewer := uuid.New()
+	// real users: the audit log has a foreign key to them
+	reviewer := testdb.User(t, db, tenant, "reviewer").ID
+	reader := testdb.User(t, db, tenant, "reader").ID
 	e := &env{db: db, hook: &fakeHook{}, now: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
 	e.svc = &proposals.Service{
 		Sources:         []proposals.SourceText{proposals.SourcesByKind{proposals.EvidenceWeb: proposals.StepSource{}}},
@@ -81,7 +83,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e.svc.RegisterHook(e.hook)
 	e.reviewer = profiles.Actor{UserID: reviewer, TenantID: tenant}
-	e.reader = profiles.Actor{UserID: uuid.New(), TenantID: tenant}
+	e.reader = profiles.Actor{UserID: reader, TenantID: tenant}
 	return e
 }
 

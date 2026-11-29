@@ -16,6 +16,7 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/trace"
 	"gorm.io/gorm"
 )
 
@@ -111,6 +112,8 @@ type rRun struct {
 	segStart time.Time
 	tools    []anthropic.BetaToolUnionParam
 	conv     rConv
+	span     trace.Span // the invoke_agent span, set once the run is claimed
+	outcome  rOutcome
 }
 
 // Execute runs or resumes one run to a terminal status or WAITING.
@@ -147,7 +150,7 @@ func (e *Engine) rNow() time.Time {
 
 func (r *rRun) now() time.Time { return r.e.rNow() }
 
-func (r *rRun) execute(ctx context.Context, runID uuid.UUID) error {
+func (r *rRun) execute(ctx context.Context, runID uuid.UUID) (retErr error) {
 	if err := r.db.Where("tenant_id = ? AND id = ?", r.tenant, runID).First(&r.run).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrRunNotFound
@@ -162,6 +165,8 @@ func (r *rRun) execute(ctx context.Context, runID uuid.UUID) error {
 	if err != nil || !claimed {
 		return err
 	}
+	ctx = r.startRunSpan(ctx)
+	defer func() { r.endRunSpan(retErr) }()
 
 	if c, err := r.isCancelled(); err != nil {
 		return err
@@ -509,6 +514,7 @@ func (r *rRun) finish(ctx context.Context, status RunStatus, stop, kind string) 
 	if res.RowsAffected == 0 {
 		return rExit{}
 	}
+	r.outcome = rOutcome{status: status, stop: stop, kind: kind}
 	r.onFinish(ctx, status)
 	return rExit{}
 }
@@ -581,6 +587,7 @@ func (r *rRun) wait(ctx context.Context, cause error) error {
 	if res.RowsAffected == 0 {
 		return rExit{}
 	}
+	r.outcome = rOutcome{status: RunWaiting}
 	return rExit{ret: &WaitError{Delay: delay, Cause: cause}}
 }
 
@@ -738,7 +745,8 @@ func (r *rRun) modelTurn(ctx context.Context) error {
 		return err
 	}
 	req := r.turnRequest()
-	resp, err := r.e.LLM.Turn(ctx, req)
+	// Traced leaves an already traced client alone, so a turn has one span.
+	resp, err := llm.Traced(r.e.LLM, r.e.Models).Turn(ctx, req)
 	if err != nil {
 		return r.turnFailed(ctx, req, resp, err)
 	}
@@ -894,8 +902,17 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 	if ok && !slices.Contains(r.def.Tools, u.Name) {
 		ok = false
 	}
+	spanName := rSpanUnknownName
+	if ok {
+		spanName = u.Name
+	}
+	spanCtx, endSpan := r.startToolSpan(ctx, spanName, u.ID)
+	spanErr := rSpanInternal // stays when the call leaves early
+	defer func() { endSpan(spanErr) }()
+	failed := ""
 	switch {
 	case !ok:
+		failed = rSpanUnknownTool
 		res = ToolResult{Content: "unknown tool: " + u.Name, IsError: true, Summary: "unknown tool " + u.Name}
 	default:
 		allowed, err := r.permitted(tool.Permission())
@@ -903,17 +920,23 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 			return anthropic.BetaContentBlockParamUnion{}, err
 		}
 		if !allowed {
+			failed = rSpanPermissionDenied
 			res = ToolResult{Content: "permission denied for tool " + u.Name, IsError: true, Summary: u.Name + ": permission denied"}
 			break
 		}
-		out, callErr := tool.Call(ctx, r.toolCtx(), u.Input)
+		out, callErr := tool.Call(spanCtx, r.toolCtx(), u.Input)
 		if ctx.Err() != nil {
+			spanErr = rSpanInterrupted
 			return anthropic.BetaContentBlockParamUnion{}, r.shutdownOrCancel(ctx)
 		}
 		if callErr != nil {
+			failed = rSpanToolFailed
 			res = ToolResult{Content: "the tool failed: " + callErr.Error(), IsError: true, Summary: u.Name + ": error"}
 		} else {
 			res = out
+			if out.IsError {
+				failed = rSpanToolError
+			}
 		}
 	}
 	if res.Content == "" {
@@ -940,6 +963,7 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 	if len(res.ProposalIDs) > 0 {
 		r.conv.hadResults = true
 	}
+	spanErr = failed
 	return block, r.progress()
 }
 

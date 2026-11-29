@@ -62,10 +62,7 @@ type Config struct {
 	JWTSecret string
 
 	// AI Configuration (Block 3 — Document Intelligence)
-	AIProvider   string // "claude" (default when empty) | "gemini"
-	AIModel      string // Gemini model, used only when AIProvider is "gemini"
 	OpenAIApiKey string
-	GeminiApiKey string
 	ClaudeApiKey string
 
 	// Claude provider port (internal/llm). Model roles fall back to
@@ -210,10 +207,7 @@ func Load() (*Config, error) {
 		JWTSecret: getEnv("JWT_SECRET"),
 
 		// AI
-		AIProvider:   getEnv("AI_PROVIDER"),
-		AIModel:      getEnv("AI_MODEL"),
 		OpenAIApiKey: getEnv("OPENAI_API_KEY"),
-		GeminiApiKey: getEnv("GEMINI_API_KEY"),
 		ClaudeApiKey: getEnv("CLAUDE_API_KEY"),
 
 		ClaudeBaseURL:     getEnv("CLAUDE_BASE_URL"),

@@ -1,125 +1,169 @@
-# AI & Document CRUD Guide
+# AI and documents guide
 
-## Required Headers
-All requests require:
-```
-X-Tenant-ID: unilus_meta
-Authorization: Bearer {jwt_token}
-Content-Type: application/json
-```
+This describes the code as of 29 November 2026. When wiring in `main.go` changes, update the "Not wired yet" notes.
 
----
+## In plain English
 
-## Document CRUD
+- Claude is the only AI model the app uses. It summarises and analyses documents, answers chat messages, reads captured notes and business cards, and reads scanned pages.
+- Voice recordings are turned into text by a Whisper server that we host ourselves. Claude then reads the transcript.
+- Each model call is recorded with its token counts and estimated cost.
+- If no Claude key is set, the app still starts. AI endpoints answer "not configured" and captures are kept for manual review.
+- If no Whisper server is set, voice capture is unavailable.
+- Anything the AI suggests as a "proposal" waits for a person to approve or deny it.
 
-### List Documents
-```
-GET /api/v1/documents
-```
-Response: Array of documents (filtered by role-based visibility)
+## Technical overview
 
-### Create Document
-```
-POST /api/v1/documents
-Content-Type: multipart/form-data
+| Part | Package | Role |
+|---|---|---|
+| Model port | `internal/llm` | The only way to call Claude. One call is one model turn |
+| Speech to text | `internal/stt` | Client for an OpenAI-compatible Whisper server |
+| Document AI | `services/ai_service.go` | Summary, analysis, predictive analysis, chat |
+| Document knowledge | `modules/docknow` | Per-page text, full-text search, access-checked reads |
+| Proposals | `modules/proposals` | Review lifecycle for AI suggestions |
+| Captures | `modules/captures` | Leads from a form, card photo, voice debrief or note |
+| Agent runtime | `modules/agents` | Durable runs queued with River on Postgres |
 
-Fields:
-  - file (required)
-  - title (required)
-  - category_id (optional)
-  - department_id (optional)
-  - tags (optional, JSON array)
-  - retention_days (optional)
-```
+## Configuration
 
-### Get Document
-```
-GET /api/v1/documents/{id}
-```
-Returns 403 if user lacks visibility. Response includes document metadata + file URL.
+| Environment name | Meaning | When empty |
+|---|---|---|
+| `CLAUDE_API_KEY` | Anthropic API key | AI features are unavailable |
+| `CLAUDE_BASE_URL` | Alternative API address | SDK default |
+| `CLAUDE_TIMEOUT_SECONDS` | Limit for one non-streaming attempt | 90 |
+| `CLAUDE_MAX_RETRIES` | SDK retries | 2 |
+| `AI_MODEL_LOOP` | Model for chat and agent loops | `claude-sonnet-5-5` |
+| `AI_MODEL_EXTRACT` | Model for structured extraction | `claude-sonnet-5-5` |
+| `AI_MODEL_CLASSIFY` | Model for cheap classification | `claude-haiku-5-5` |
+| `WHISPER_BASE_URL` | Address of the Whisper server | Voice capture is unavailable |
+| `WHISPER_MODEL` | Transcription model | `Systran/faster-whisper-small` |
+| `WHISPER_API_KEY` | Bearer token, if the server needs one | No token is sent |
 
-### Get Document Versions
-```
-GET /api/v1/documents/{id}/versions
-```
-Lists all versions of a document with timestamps.
+## Claude port (`internal/llm`)
 
-### Delete Document
-```
-DELETE /api/v1/documents/{id}
-```
-Soft delete (marks as deleted, preserves audit trail).
+- Built on the official Go SDK (`anthropic-sdk-go/v2`), using the Beta Messages surface.
+- A request with `MaxTokens` above 16,000 is streamed.
+- Supports structured output (JSON schema), client tools, server web search and web fetch with use limits, prompt cache breakpoints, refusal fallbacks and Files API uploads. Effort may be empty, `low` or `medium`.
+- Errors have a stable kind: `retryable`, `refusal`, `fatal`, `not_configured` or `cancelled`. API error messages carry the status, type and request id, never the response body.
+- Each `Turn` and file upload writes one row to `ai_calls`: tenant, user, feature, run, model, token counts including cache, web searches and fetches, cost in micro-USD, error kind, duration and time. A failed ledger write is logged and does not fail the call.
+- Cost comes from a price table in `internal/llm/prices.go`. Some cache prices there are marked to be verified against the pricing page. A model missing from the table is costed at zero, apart from web searches.
 
----
+## Speech to text (`internal/stt`)
 
-## AI Intelligence
+- Posts audio to `{WHISPER_BASE_URL}/v1/audio/transcriptions` and returns text with timed segments.
+- Default limits: 25 MB per recording and a 180 second request timeout.
+- Errors distinguish an unavailable server, a recording with no speech and a recording that is too large.
 
-### Summarize Document
-```
-POST /api/v1/documents/{id}/summarize
-```
-Requires: `request_ai_insights` permission
+## Document API
 
-**Response:**
+All endpoints are under `/api/v1` and need `Authorization: Bearer {token}`. The tenant is taken from the token.
+
+### Response format
+
 ```json
-{
-  "status": 1,
-  "message": "Summary generated",
-  "data": {
-    "summary": "...",
-    "key_points": ["point1", "point2"],
-    "doc_type": "invoice|contract|report|other",
-    "language": "en|fr|..."
-  }
-}
+{ "status": 0, "message": "success", "data": {} }
 ```
 
-### Analyze Document
-```
-POST /api/v1/documents/{id}/analyze
-```
-Requires: `request_ai_insights` permission
+`status` is 0 for success and 1 for an error. On an error `message` explains it and `data` is null.
 
-**Response:**
-```json
-{
-  "status": 1,
-  "message": "Analysis complete",
-  "data": {
-    "insights": "...",
-    "themes": ["theme1", "theme2"],
-    "entities": ["entity1", "entity2"],
-    "sentiment": "positive|neutral|negative",
-    "action_items": ["action1", "action2"]
-  }
-}
-```
+### Documents
 
----
+| Method and path | Permission | Notes |
+|---|---|---|
+| `GET /documents` | `documents.read` | Filters: `department_id`, `document_type`, `status`, `category`, `search`. Results follow document visibility |
+| `POST /documents` | `documents.create` | Multipart form, see below |
+| `GET /documents/:id` | `documents.read` | 403 if the user may not view it |
+| `PATCH /documents/:id` | `documents.update` | |
+| `DELETE /documents/:id` | `documents.delete` | Soft delete |
+| `GET /documents/:id/versions` | `documents.read` | |
+| `POST /documents/:id/versions` | `documents.update`, `documents.sign` or `documents.read` | The user must also be the owner, a designated signer or hold `documents.update` |
+| `GET /documents/:id/download` | `documents.read` or `documents.sign` | |
+| `GET /documents/:id/access-logs` | `documents.read` | |
 
-## Error Response Format
-```json
-{
-  "status": 0,
-  "message": "error description",
-  "data": null
-}
-```
+Create form fields: `file` (required), `title`, `description`, `document_type`, `category`, `visibility_level`, `tags` (JSON array), `department_id` or `department_ids[]`, `is_encrypted`.
 
-**Common status codes:**
-- `200` — Success
-- `201` — Created
-- `400` — Bad request
-- `403` — Forbidden (visibility or permission)
-- `404` — Not found
-- `503` — AI service unavailable
+Allowed upload types: `.jpg`, `.jpeg`, `.png`, `.pdf`, `.docx`, `.doc`, `.xlsx`, `.xls`, `.csv`, `.pptx`, `.txt`. Maximum size: 50 MB.
 
----
+## Document AI
 
-## AI Configuration
-Uses **Claude** (`claude-sonnet-4-6`, Anthropic API) by default, with automatic fallback to Gemini (`gemini-2.5-flash`).
-Set `CLAUDE_API_KEY` in `.env`. `GEMINI_API_KEY` enables the fallback and voice transcription, which Claude cannot do.
-`AI_PROVIDER=gemini` puts Gemini first; `AI_MODEL` then picks the Gemini model.
+All of these need `documents.read`. Where an endpoint reads a stored document, the user must also be able to open that document, otherwise the answer is 404.
 
-Supported file types: `.txt`, `.pdf`, `.docx`, `.xlsx`, `.csv`
-Max input: 12,000 characters (auto-truncated)
+| Method and path | What it does |
+|---|---|
+| `POST /documents/:id/summarize` | Returns `summary`, `key_points`, `doc_type`, `language` |
+| `POST /documents/:id/analyze` | Returns `insights`, `themes`, `entities`, `sentiment`, `action_items` |
+| `GET /documents/:id/chart-data` | Spreadsheet data (`.xlsx`, `.xls`, `.csv`). No model call. Optional `?sheet=` |
+| `POST /documents/compare` | Compares 2 to 4 spreadsheets (`document_ids`). No model call |
+| `POST /ai/chat` | Body: `message`, `history` (list of `role` and `content`), optional `document_id`. Returns `message` |
+| `POST /ai/predictive-analysis` | Body: `chart_data` (required), `document_title`, `document_id`, `metrics_context`, `analysis_context`. Returns `summary`, `key_predictions`, `anomalies_and_risks`, `recommendations`, `confidence_indicators` |
+
+`POST /chat/details` also runs the summary and analysis calls for a document the user can open.
+
+How it works:
+
+- Summary, analysis and document chat read text from `.txt`, `.csv`, `.docx`, `.doc`, `.xlsx`, `.xls` and `.pdf` through `services.ExtractionService`. They do not use the scanned page reading described under document knowledge. Summary and analysis need at least 10 characters of text.
+- Document text is cut at 400,000 characters and marked as truncated. Chart data for predictive analysis is cut at 100,000 characters.
+- Summary, analysis and predictive analysis use structured output on the extract model. Chat uses the loop model and sends the history as real conversation turns. In document chat the system prompt is cached.
+- `document_id` in predictive analysis is only passed to the model as a label. The document is not read.
+- All these calls are marked sensitive. Ledger features: `documents.summarize`, `documents.analyze`, `documents.predict`, `chat.reply`.
+
+| Status | Meaning for AI calls |
+|---|---|
+| 422 | The model declined the content, or text could not be extracted |
+| 503 | Not configured, or temporarily unavailable (then with `Retry-After: 30`) |
+| 500 | Any other failure |
+
+## Document knowledge (`modules/docknow`)
+
+In plain English: the app keeps the text of each document page by page, so it can search documents and check quotes against them. Typed text is saved at upload without AI. Scanned pages and images are read by Claude the first time someone needs them.
+
+Technical:
+
+- After a document or new version is uploaded, text that needs no model is extracted in the background (at most 2 at a time). Scanned pages and images are saved as `pending`.
+- Each PDF page is judged separately. It counts as scanned if it has under 20 letters or digits, or at least 500,000 image pixels.
+- `ReadPages` returns up to 50 pages and never returns a pending page as text. Claude reads pending pages in batches of 20, up to page 600. PDFs over 20 MB are sent through the Files API.
+- Supported: PDF, `.txt`, `.md`, `.csv`, `.docx`, `.doc`, `.xlsx`, `.xls`, `.pptx` (slide text, not speaker notes), PNG and JPEG.
+- `Search` is Postgres full-text search over current versions the user may open. It only finds text already stored, and there are no embeddings. Documents uploaded before upload-time extraction are not found until they have been read.
+- Ledger features: `documents.extract`, `documents.file_upload`.
+- No HTTP route calls `Search` or `ReadPages` directly. Proposals use the stored text to check quotes.
+
+## Captures (`modules/captures`)
+
+Routes are in `routes/capture_routes.go`.
+
+- A typed note goes straight to Claude. A card photo (JPEG, PNG or WebP, up to 5 MB) is read by Claude as an image.
+- A voice debrief (up to 15 MB) is transcribed by Whisper, the transcript is saved, the audio is deleted, then Claude extracts the fields.
+- Voice is offered only when Whisper, Claude and file storage are all available.
+- A failed AI step keeps the raw material and can be retried (up to 5 attempts). Error codes include `refused`, `too_large`, `transcription_unavailable`, `no_speech`, `not_configured`, `timeout` and `provider_error`.
+- The result is reviewed by a person before it is confirmed.
+- The AI step runs in the background on the River queue. Create, retry and transcript answer at once with status `PROCESSING`, and the screen polls until it changes. With no model configured, the answer is returned immediately.
+
+## Proposals (`modules/proposals`)
+
+In plain English: the AI suggests, with a stated confidence and its sources. A person edits, approves or denies. Only approval changes anything.
+
+| Method and path | Effect |
+|---|---|
+| `GET /proposals` | List. Filters: `status`, `type`, `feature`, `subject_kind`, `subject_id`, `run_id`, `limit`, `offset` |
+| `GET /proposals/:id` | One proposal |
+| `PUT /proposals/:id` | Save an edit (`edited`) |
+| `POST /proposals/:id/approve` | Apply through the hook for that type (optional `edited`, `reason`) |
+| `POST /proposals/:id/deny` | Delete the proposal |
+
+- All need `documents.read`. Editing, approving and denying also need the permission of the proposal type, and lists show only types the user has that permission for. Proposals citing documents the user cannot open are hidden.
+- Confidence is advice for the reviewer (bands `LOW`, `MEDIUM` from 0.4, `HIGH` from 0.75). It does not feed any score or automatic decision.
+- An exact repeat of an approved proposal is refused. A denied proposal may be proposed again.
+- Not wired yet: `main.go` registers no approval hooks, so no proposal type can be created.
+
+## Agent runtime (`modules/agents`)
+
+`main.go` builds the engine, opens the River queue and starts the workers. The queue also runs capture processing. A periodic job (`captures.media_sweep`, every 10 minutes) removes capture files that are due for deletion. Tenant ids must be UUIDs for agent runs (capture processing accepts any tenant id). To move a tenant to a UUID, see `doc/runbooks/tenant-id-migration.md` at the project root.
+
+`modules/agents/tools` registers read tools over company and person profiles and over documents, each limited to what the run's user may see. It also provides a builder for propose tools and the web access settings that block social media. No tool writes data directly.
+
+Not wired yet: `main.go` registers no agent definitions, so no run can be started.
+
+## Tracing and cost reports
+
+Agent runs, model calls and tool calls are recorded as OpenTelemetry spans without content or personal data. No exporter is configured, so nothing is sent anywhere.
+
+Cost reports need `system.settings` and cover only the caller's tenant, under `/api/v1/ai-costs`: `GET /tenant`, `GET /features`, `GET /companies`, `GET /runs` and `GET /runs/:id`. Amounts are in micro US dollars. Cost is tied to a company only when an agent run was about that company.

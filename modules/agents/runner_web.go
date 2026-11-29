@@ -61,6 +61,7 @@ func (r *rRun) addServerSteps(m *anthropic.BetaMessage) error {
 		if b.Type == "web_fetch_tool_result" {
 			name = "web_fetch"
 		}
+		r.traceServerTool(name, b.ToolUseID, isErr)
 		if _, err := r.addStep(rKindServerTool, name, inputs[b.ToolUseID], raw, sources, name+": "+summary, isErr, 0); err != nil {
 			return err
 		}

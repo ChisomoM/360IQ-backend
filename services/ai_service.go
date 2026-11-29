@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"strings"
 	"unicode/utf8"
 
@@ -14,43 +13,6 @@ import (
 	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/google/uuid"
 )
-
-// AIClient is the old provider-agnostic completion interface.
-//
-// Deprecated: AIService now uses llm.Client. AIClient and FallbackClient stay
-// only until main.go stops using them; they are deleted with the old clients.
-type AIClient interface {
-	Complete(ctx context.Context, prompt string) (string, error)
-}
-
-// FallbackClient tries the primary client first; on any error it falls back to the secondary.
-//
-// Deprecated: see AIClient.
-type FallbackClient struct {
-	primary   AIClient
-	secondary AIClient
-}
-
-func NewFallbackClient(primary, secondary AIClient) *FallbackClient {
-	return &FallbackClient{primary: primary, secondary: secondary}
-}
-
-func (f *FallbackClient) Complete(ctx context.Context, prompt string) (string, error) {
-	log.Println("[AI] FallbackClient: trying primary client")
-	result, err := f.primary.Complete(ctx, prompt)
-	if err == nil {
-		log.Println("[AI] FallbackClient: primary succeeded")
-		return result, nil
-	}
-	log.Printf("[AI] FallbackClient: primary failed (%v), trying secondary", err)
-	result, err = f.secondary.Complete(ctx, prompt)
-	if err != nil {
-		log.Printf("[AI] FallbackClient: secondary also failed (%v)", err)
-		return "", err
-	}
-	log.Println("[AI] FallbackClient: secondary succeeded")
-	return result, nil
-}
 
 // DocumentSummary holds the structured result of a summarise operation.
 type DocumentSummary struct {

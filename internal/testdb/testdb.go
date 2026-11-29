@@ -1,33 +1,63 @@
 // Package testdb gives tests an isolated PostgreSQL schema.
 //
-// Tests read the connection string from TEST_DATABASE_URL and are skipped when
-// it is unset. Point it at a throwaway server, never at a real database: every
-// call creates a schema named t_<random> and drops it when the test ends.
+// Tests read the connection string from TEST_DATABASE_URL, or from the same key
+// in .env.test next to go.mod, and are skipped when neither is set. Point it at
+// a throwaway server, never at a real database: every call creates a schema
+// named t_<random> and drops it when the test ends.
 package testdb
 
 import (
-	"net/url"
 	"fmt"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"backend/models"
 
 	"github.com/google/uuid"
+	"github.com/joho/godotenv"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
-// URL returns TEST_DATABASE_URL or skips the test.
+// URL returns the test connection string or skips the test.
 func URL(t *testing.T) string {
 	t.Helper()
 	u := os.Getenv("TEST_DATABASE_URL")
 	if u == "" {
+		u = fromEnvFile()
+	}
+	if u == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping database test")
 	}
 	return u
+}
+
+// fromEnvFile reads TEST_DATABASE_URL from .env.test in the module root. Tests
+// run in their package directory, so it walks up to the directory with go.mod.
+// The file is read, not loaded: nothing else leaks into the environment.
+func fromEnvFile() string {
+	dir, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			values, err := godotenv.Read(filepath.Join(dir, ".env.test"))
+			if err != nil {
+				return ""
+			}
+			return values["TEST_DATABASE_URL"]
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // Open returns a connection whose search_path is a fresh empty schema.
@@ -178,8 +208,11 @@ func OpenRoles(t *testing.T) *Roles {
 	}
 	id := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	name, mig, app := "t_"+id, "m_"+id, "a_"+id
+	// servers that require passwords need the new roles to have one
+	password := strings.ReplaceAll(uuid.NewString(), "-", "")
 	for _, q := range []string{
-		"CREATE ROLE " + mig + " LOGIN", "CREATE ROLE " + app + " LOGIN",
+		"CREATE ROLE " + mig + " LOGIN PASSWORD '" + password + "'",
+		"CREATE ROLE " + app + " LOGIN PASSWORD '" + password + "'",
 		"CREATE DATABASE " + name + " TEMPLATE template0 ENCODING 'UTF8' OWNER " + mig,
 	} {
 		if err := root.Exec(q).Error; err != nil {
@@ -187,22 +220,27 @@ func OpenRoles(t *testing.T) *Roles {
 		}
 	}
 	u, _ := url.Parse(dsn)
-	connect := func(user string) *gorm.DB {
+	connect := func(user *url.Userinfo) *gorm.DB {
 		c := *u
 		c.Path = "/" + name
-		c.User = url.User(user)
+		c.User = user
 		g, err := gorm.Open(postgres.Open(c.String()), &gorm.Config{Logger: logger.Discard, DisableForeignKeyConstraintWhenMigrating: true})
 		if err != nil {
-			t.Fatalf("connect as %s: %v", user, err)
+			t.Fatalf("connect as %s: %v", user.Username(), err)
 		}
 		return g
 	}
-	admin := connect(u.User.Username())
+	admin := connect(u.User)
 	admin.Exec("ALTER SCHEMA public OWNER TO " + mig)
 	if sqlDB, err := admin.DB(); err == nil {
 		sqlDB.Close()
 	}
-	r := &Roles{Migration: connect(mig), App: connect(app), Root: connect(u.User.Username()), AppUser: app}
+	r := &Roles{
+		Migration: connect(url.UserPassword(mig, password)),
+		App:       connect(url.UserPassword(app, password)),
+		Root:      connect(u.User),
+		AppUser:   app,
+	}
 	t.Cleanup(func() {
 		for _, g := range []*gorm.DB{r.Migration, r.App, r.Root} {
 			if sqlDB, err := g.DB(); err == nil {
