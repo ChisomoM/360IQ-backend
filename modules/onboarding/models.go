@@ -21,6 +21,7 @@ type SubmitRequest struct {
 // DocumentDTO represents a compliance document uploaded by the company.
 type DocumentDTO struct {
 	ID                 string `json:"id"`
+	TenantID           string `json:"tenant_id"`
 	DocumentType       string `json:"document_type"`
 	FilePath           string `json:"file_path"`
 	FileSize           int64  `json:"file_size"`
@@ -33,8 +34,8 @@ type DocumentDTO struct {
 type OnboardingResponse struct {
 	ID                  string          `json:"id"`
 	TenantID            string          `json:"tenant_id"`
-	CompanyName        string          `json:"company_name"`
-	CompanyType        string          `json:"company_type"`
+	CompanyName         string          `json:"company_name"`
+	CompanyType         string          `json:"company_type"`
 	RegistrationNumber  string          `json:"registration_number"`
 	TaxNumber           string          `json:"tax_number,omitempty"`
 	Location            string          `json:"location"`

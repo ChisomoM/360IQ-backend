@@ -40,10 +40,13 @@ var editableStates = map[string]bool{
 	"REJECTED":       true,
 }
 
+// docSuperseded marks a rejected document that the company has replaced with a new file.
+const docSuperseded = "SUPERSEDED"
+
 // allowedDocTypes defines the whitelisted document types for B2B CRM onboarding.
 var allowedDocTypes = map[string]bool{
 	"certificate_of_incorporation": true,
-	"tax_clearance_certificate":   true,
+	"tax_clearance_certificate":    true,
 	"data_protection_policy":       true,
 	"standard_nda":                 true,
 	"standard_contract_template":   true,
@@ -110,6 +113,7 @@ func toOnboardingResponse(db *gorm.DB, req models.OnboardingRequest, docs []mode
 	for _, d := range docs {
 		docDTOs = append(docDTOs, DocumentDTO{
 			ID:                 d.ID.String(),
+			TenantID:           d.TenantID,
 			DocumentType:       d.DocumentType,
 			FilePath:           d.FilePath,
 			FileSize:           d.FileSize,
@@ -120,25 +124,25 @@ func toOnboardingResponse(db *gorm.DB, req models.OnboardingRequest, docs []mode
 	}
 
 	resp := &OnboardingResponse{
-		ID:                  req.ID.String(),
-		TenantID:            req.TenantID,
+		ID:                 req.ID.String(),
+		TenantID:           req.TenantID,
 		CompanyName:        req.CompanyName,
 		CompanyType:        req.CompanyType,
 		RegistrationNumber: req.RegistrationNumber,
-		TaxNumber:           req.TaxNumber,
-		Location:            req.Location,
+		TaxNumber:          req.TaxNumber,
+		Location:           req.Location,
 		District:           req.District,
 		Province:           req.Province,
-		ContactEmail:        req.ContactEmail,
-		ContactPhone:        req.ContactPhone,
-		CommercialLead:      req.CommercialLead,
-		IndustryVerticals:   verticals,
-		ExpectedPipeline:    req.ExpectedPipeline,
-		SalesTeamSize:       req.SalesTeamSize,
-		IntegrationsConfig:  integrations,
-		State:               req.State,
-		Documents:           docDTOs,
-		CreatedAt:           req.CreatedAt.Format(time.RFC3339),
+		ContactEmail:       req.ContactEmail,
+		ContactPhone:       req.ContactPhone,
+		CommercialLead:     req.CommercialLead,
+		IndustryVerticals:  verticals,
+		ExpectedPipeline:   req.ExpectedPipeline,
+		SalesTeamSize:      req.SalesTeamSize,
+		IntegrationsConfig: integrations,
+		State:              req.State,
+		Documents:          docDTOs,
+		CreatedAt:          req.CreatedAt.Format(time.RFC3339),
 	}
 
 	if req.SubmittedAt != nil {
@@ -181,7 +185,7 @@ func buildTimeline(db *gorm.DB, req models.OnboardingRequest) []TimelineEvent {
 
 	events := make([]TimelineEvent, 0, len(logs))
 	for _, l := range logs {
-		actor := "System"
+		actor := "ControlHub" // reviewer actions are saved without a user
 		var user models.User
 		if l.UserID != uuid.Nil && db.Where("id = ?", l.UserID).First(&user).Error == nil {
 			actor = user.FirstName + " " + user.LastName
@@ -241,11 +245,29 @@ func (s *service) writeAuditLog(dbConn *gorm.DB, tenantID string, action, resour
 	}()
 }
 
+// writeReviewerAuditLog records an action taken from ControlHub. ControlHub
+// reviewers are not users of the company, so the row has no user and the
+// timeline shows it as ControlHub. It is saved even before the company has a user.
+func (s *service) writeReviewerAuditLog(tenantID, action, resource, resourceID, details string) {
+	auditLog := models.AuditLog{Action: action, Resource: resource, ResourceID: resourceID, Details: details}
+	auditLog.TenantID = tenantID
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				s.app.Logger.Errorf("[AUDIT] Panic occurred while writing audit log: %v", r)
+			}
+		}()
+		if err := db.GetDB().Omit("UserID").Create(&auditLog).Error; err != nil {
+			s.app.Logger.Warnf("[AUDIT] Failed to save database audit log (non-blocking): %v", err)
+		}
+	}()
+}
+
 // ensureAllDocumentsVerified returns an error if any compliance document is still pending or rejected.
 func (s *service) ensureAllDocumentsVerified(dbConn *gorm.DB, requestID uuid.UUID) error {
 	var count int64
 	dbConn.Model(&models.OnboardingDocument{}).
-		Where("onboarding_request_id = ? AND verification_status != 'VERIFIED'", requestID).
+		Where("onboarding_request_id = ? AND verification_status NOT IN ('VERIFIED', ?)", requestID, docSuperseded).
 		Count(&count)
 
 	if count > 0 {
@@ -342,9 +364,38 @@ func validateSubmission(req SubmitRequest) error {
 // Submit handles saving and submitting a client's corporate details.
 func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*OnboardingResponse, error) {
 	var request models.OnboardingRequest
-	err := dbConn.Where("tenant_id = ?", tenantID).First(&request).Error
-	if err != nil && err != gorm.ErrRecordNotFound {
+	// The row is locked so a reviewer decision made at the same moment cannot be overwritten.
+	if err := dbConn.Transaction(func(tx *gorm.DB) error {
+		var err error
+		request, err = submitTx(tx, tenantID, req)
+		return err
+	}); err != nil {
 		return nil, err
+	}
+
+	// Send notification email
+	_ = s.app.Email.SendEmail(
+		request.ContactEmail,
+		"360IQ B2B CRM: Corporate Registration Received",
+		fmt.Sprintf(
+			"Dear %s,\n\nWe have received your B2B CRM corporate registration for '%s'. Our compliance team will review your incorporation details and NDA documents.\n\nYou will be notified via email of any updates.\n\nBest regards,\n360IQ Platform Team",
+			request.CommercialLead, request.CompanyName,
+		),
+	)
+
+	s.writeAuditLog(dbConn, tenantID, "SUBMIT", "onboarding_requests", request.ID.String(), fmt.Sprintf("Corporate client '%s' submitted onboarding details", request.CompanyName))
+
+	var docs []models.OnboardingDocument
+	dbConn.Where("tenant_id = ?", tenantID).Find(&docs)
+
+	return toOnboardingResponse(dbConn, request, docs, false, false, false, s.frontendBaseURL()), nil
+}
+
+func submitTx(dbConn *gorm.DB, tenantID string, req SubmitRequest) (models.OnboardingRequest, error) {
+	var request models.OnboardingRequest
+	err := dbConn.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenantID).First(&request).Error
+	if err != nil && err != gorm.ErrRecordNotFound {
+		return request, err
 	}
 
 	if err == gorm.ErrRecordNotFound {
@@ -355,26 +406,26 @@ func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*
 	}
 
 	if !editableStates[request.State] {
-		return nil, fmt.Errorf("cannot submit onboarding while in %s state", request.State)
+		return request, fmt.Errorf("cannot submit onboarding while in %s state", request.State)
 	}
 
 	if request.State != "SUBMITTED" {
 		if err := validateTransition(request.State, "SUBMITTED"); err != nil {
-			return nil, err
+			return request, err
 		}
 		request.State = "SUBMITTED"
 	}
 
 	// A draft may be incomplete; a submission may not. The binding tags are not enforced by the server.
 	if err := validateSubmission(req); err != nil {
-		return nil, err
+		return request, err
 	}
 
 	// Enforce uploading at least one document for this request before submission
 	var docCount int64
 	dbConn.Model(&models.OnboardingDocument{}).Where("tenant_id = ? AND onboarding_request_id = ?", tenantID, request.ID).Count(&docCount)
 	if docCount == 0 {
-		return nil, errors.New("at least one corporate compliance document (e.g. PACRA Incorporation Certificate) must be uploaded before submitting")
+		return request, errors.New("at least one corporate compliance document (e.g. PACRA Incorporation Certificate) must be uploaded before submitting")
 	}
 
 	// Marshalling JSON configuration fields
@@ -400,21 +451,33 @@ func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*
 	now := time.Now()
 	request.SubmittedAt = &now
 
-	if err := dbConn.Save(&request).Error; err != nil {
+	return request, dbConn.Save(&request).Error
+}
+
+// draftStates are the states in which the company may save an unfinished registration:
+// before the first submission, and after a reviewer asked for changes or rejected it.
+var draftStates = map[string]bool{"REGISTERED": true, "INFO_REQUESTED": true, "REJECTED": true}
+
+// UpdateDraft saves draft information without changing the state.
+func (s *service) UpdateDraft(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*OnboardingResponse, error) {
+	var request models.OnboardingRequest
+	if err := dbConn.Transaction(func(tx *gorm.DB) error {
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ?", tenantID).First(&request).Error
+		if err != nil && err != gorm.ErrRecordNotFound {
+			return err
+		}
+		if err == gorm.ErrRecordNotFound {
+			request = models.OnboardingRequest{TenantID: tenantID, State: "REGISTERED"}
+		} else if !draftStates[request.State] {
+			return fmt.Errorf("the registration cannot be changed while it is %s", strings.ToLower(strings.ReplaceAll(request.State, "_", " ")))
+		}
+		applyDraft(&request, req)
+		return tx.Save(&request).Error
+	}); err != nil {
 		return nil, err
 	}
 
-	// Send notification email
-	_ = s.app.Email.SendEmail(
-		request.ContactEmail,
-		"360IQ B2B CRM: Corporate Registration Received",
-		fmt.Sprintf(
-			"Dear %s,\n\nWe have received your B2B CRM corporate registration for '%s'. Our compliance team will review your incorporation details and NDA documents.\n\nYou will be notified via email of any updates.\n\nBest regards,\n360IQ Platform Team",
-			request.CommercialLead, request.CompanyName,
-		),
-	)
-
-	s.writeAuditLog(dbConn, tenantID, "SUBMIT", "onboarding_requests", request.ID.String(), fmt.Sprintf("Corporate client '%s' submitted onboarding details", request.CompanyName))
+	s.writeAuditLog(dbConn, tenantID, "UPDATE_DRAFT", "onboarding_requests", request.ID.String(), "Corporate client saved onboarding draft")
 
 	var docs []models.OnboardingDocument
 	dbConn.Where("tenant_id = ?", tenantID).Find(&docs)
@@ -422,23 +485,7 @@ func (s *service) Submit(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*
 	return toOnboardingResponse(dbConn, request, docs, false, false, false, s.frontendBaseURL()), nil
 }
 
-// UpdateDraft saves draft information during the REGISTERED state.
-func (s *service) UpdateDraft(dbConn *gorm.DB, tenantID string, req SubmitRequest) (*OnboardingResponse, error) {
-	var request models.OnboardingRequest
-	err := dbConn.Where("tenant_id = ?", tenantID).First(&request).Error
-	if err != nil && err != gorm.ErrRecordNotFound {
-		return nil, err
-	}
-
-	if err == gorm.ErrRecordNotFound {
-		request = models.OnboardingRequest{
-			TenantID: tenantID,
-			State:    "REGISTERED",
-		}
-	} else if request.State != "REGISTERED" {
-		return nil, fmt.Errorf("draft updates only allowed in REGISTERED state - current state is %s", request.State)
-	}
-
+func applyDraft(request *models.OnboardingRequest, req SubmitRequest) {
 	verticalsJSON, _ := json.Marshal(req.IndustryVerticals)
 	integrationsJSON, _ := json.Marshal(req.IntegrationsConfig)
 
@@ -457,17 +504,6 @@ func (s *service) UpdateDraft(dbConn *gorm.DB, tenantID string, req SubmitReques
 	request.ExpectedPipeline = req.ExpectedPipeline
 	request.SalesTeamSize = req.SalesTeamSize
 	request.IntegrationsConfig = string(integrationsJSON)
-
-	if err := dbConn.Save(&request).Error; err != nil {
-		return nil, err
-	}
-
-	s.writeAuditLog(dbConn, tenantID, "UPDATE_DRAFT", "onboarding_requests", request.ID.String(), "Corporate client saved onboarding draft")
-
-	var docs []models.OnboardingDocument
-	dbConn.Where("tenant_id = ?", tenantID).Find(&docs)
-
-	return toOnboardingResponse(dbConn, request, docs, false, false, false, s.frontendBaseURL()), nil
 }
 
 // UploadDocument accepts and verifies compliance files via MinIO.
@@ -509,7 +545,7 @@ func (s *service) UploadDocument(dbConn *gorm.DB, tenantID string, docType strin
 	}
 
 	var docCount int64
-	dbConn.Model(&models.OnboardingDocument{}).Where("onboarding_request_id = ?", request.ID).Count(&docCount)
+	dbConn.Model(&models.OnboardingDocument{}).Where("onboarding_request_id = ? AND verification_status <> ?", request.ID, docSuperseded).Count(&docCount)
 	if docCount >= 10 {
 		return nil, errors.New("maximum of 10 verification files allowed")
 	}
@@ -543,7 +579,15 @@ func (s *service) UploadDocument(dbConn *gorm.DB, tenantID string, docType strin
 		VerificationStatus:  "PENDING",
 	}
 
-	if err := dbConn.Create(&doc).Error; err != nil {
+	if err := dbConn.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&doc).Error; err != nil {
+			return err
+		}
+		// a new file replaces a rejected one of the same type
+		return tx.Model(&models.OnboardingDocument{}).
+			Where("onboarding_request_id = ? AND document_type = ? AND verification_status = ? AND id <> ?", request.ID, docType, "REJECTED", doc.ID).
+			Update("verification_status", docSuperseded).Error
+	}); err != nil {
 		return nil, err
 	}
 
@@ -551,6 +595,7 @@ func (s *service) UploadDocument(dbConn *gorm.DB, tenantID string, docType strin
 
 	return &DocumentDTO{
 		ID:                 doc.ID.String(),
+		TenantID:           doc.TenantID,
 		DocumentType:       doc.DocumentType,
 		FilePath:           doc.FilePath,
 		FileSize:           doc.FileSize,
@@ -576,7 +621,9 @@ func (s *service) GetStatus(dbConn *gorm.DB, tenantID string) (*OnboardingRespon
 	var docs []models.OnboardingDocument
 	dbConn.Where("onboarding_request_id = ?", request.ID).Find(&docs)
 
-	return toOnboardingResponse(dbConn, request, docs, true, false, false, s.frontendBaseURL()), nil
+	resp := toOnboardingResponse(dbConn, request, docs, true, false, false, s.frontendBaseURL())
+	resp.AdminNotes = "" // reviewer-only; the company gets review_notes and info_requested_fields
+	return resp, nil
 }
 
 // GetTimeline lists timeline logs.
@@ -643,10 +690,10 @@ func (s *service) InitiateOnboarding(dbConn *gorm.DB, companyName string, contac
 
 func (s *service) initiate(dbConn *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
 	tenant := models.Tenant{
-		Name:   companyName,
-		Status: "inactive", // inactive until onboarding request is APPROVED & ACTIVE!
-		Type:   "company",
-		Config: "{}",
+		Name:     companyName,
+		Status:   "inactive", // inactive until onboarding request is APPROVED & ACTIVE!
+		Type:     "company",
+		Config:   "{}",
 		Features: "{}",
 	}
 	tenant.ID = uuid.New()
@@ -662,11 +709,11 @@ func (s *service) initiate(dbConn *gorm.DB, companyName string, contactEmail str
 	}
 
 	req := models.OnboardingRequest{
-		TenantID:           tenantID,
-		CompanyName:        companyName,
-		CompanyType:        "company",
-		ContactEmail:       contactEmail,
-		State:              "REGISTERED",
+		TenantID:     tenantID,
+		CompanyName:  companyName,
+		CompanyType:  "company",
+		ContactEmail: contactEmail,
+		State:        "REGISTERED",
 	}
 	req.ID = uuid.New()
 	if err := dbConn.Create(&req).Error; err != nil {
@@ -702,7 +749,7 @@ func (s *service) initiate(dbConn *gorm.DB, companyName string, contactEmail str
 		),
 	)
 
-	s.writeAuditLog(dbConn, tenantID, "INITIATED", "onboarding_requests", req.ID.String(),
+	s.writeReviewerAuditLog(tenantID, "INITIATED", "onboarding_requests", req.ID.String(),
 		"Onboarding request initiated by platform administrator")
 
 	return resp, nil
@@ -780,11 +827,12 @@ func (s *service) AdminVerifyDocument(dbConn *gorm.DB, documentID string, adminU
 		return nil, err
 	}
 
-	s.writeAuditLog(dbConn, doc.TenantID, "VERIFY_DOCUMENT", "onboarding_documents", doc.ID.String(),
+	s.writeReviewerAuditLog(doc.TenantID, "VERIFY_DOCUMENT", "onboarding_documents", doc.ID.String(),
 		fmt.Sprintf("Compliance document verified: %s, Reason: %s", req.Status, req.Reason))
 
 	return &DocumentDTO{
 		ID:                 doc.ID.String(),
+		TenantID:           doc.TenantID,
 		DocumentType:       doc.DocumentType,
 		FilePath:           doc.FilePath,
 		FileSize:           doc.FileSize,
@@ -973,7 +1021,7 @@ func (s *service) AdminTransition(dbConn *gorm.DB, requestID string, adminUserID
 	}
 
 	// Write audit log safely after GORM transaction successfully commits.
-	s.writeAuditLog(dbConn, request.TenantID, "TRANSITION_STATE", "onboarding_requests", request.ID.String(),
+	s.writeReviewerAuditLog(request.TenantID, "TRANSITION_STATE", "onboarding_requests", request.ID.String(),
 		fmt.Sprintf("State transitioned from %s to %s. Reviewer notes: %s", previousState, req.State, req.Notes))
 
 	var docs []models.OnboardingDocument
@@ -1007,13 +1055,10 @@ func (s *service) AdminResendInvitation(dbConn *gorm.DB, requestID string, admin
 		targetEmail = strings.ToLower(strings.TrimSpace(req.Email))
 	}
 
-	// Expire old invitations
-	dbConn.Model(&models.OnboardingInvitation{}).
-		Where("tenant_id = ? AND status IN ?", request.TenantID, []string{"INVITED", "PENDING_SIGNUP"}).
-		Update("status", "EXPIRED")
-
 	tokenBytes := make([]byte, 32)
-	_, _ = rand.Read(tokenBytes)
+	if _, err := rand.Read(tokenBytes); err != nil {
+		return err
+	}
 	token := hex.EncodeToString(tokenBytes)
 
 	invitation := models.OnboardingInvitation{
@@ -1024,21 +1069,33 @@ func (s *service) AdminResendInvitation(dbConn *gorm.DB, requestID string, admin
 		Status:    "PENDING_SIGNUP",
 	}
 
-	if err := dbConn.Create(&invitation).Error; err != nil {
+	// The old links are expired only if the new one was emailed; otherwise nothing changes.
+	if err := dbConn.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&models.OnboardingInvitation{}).
+			Where("tenant_id = ? AND status IN ?", request.TenantID, []string{"INVITED", "PENDING_SIGNUP"}).
+			Update("status", "EXPIRED").Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&invitation).Error; err != nil {
+			return err
+		}
+		claimURL := fmt.Sprintf("%s/onboarding/claim?token=%s", s.frontendBaseURL(), token)
+		if err := s.app.Email.SendEmail(
+			targetEmail,
+			"360IQ B2B CRM: Setup Your Corporate Admin Credentials",
+			fmt.Sprintf(
+				"Dear Administrator,\n\nA new corporate setup token has been issued for '%s'.\n\n1. Setup your admin account:\n%s\n\n2. Log in to dashboard:\n%s/login\n\nThis token is valid for 7 days.",
+				request.CompanyName, claimURL, s.frontendBaseURL(),
+			),
+		); err != nil {
+			return fmt.Errorf("the email could not be sent, so the current setup link still works: %w", err)
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 
-	claimURL := fmt.Sprintf("%s/onboarding/claim?token=%s", s.frontendBaseURL(), token)
-	_ = s.app.Email.SendEmail(
-		targetEmail,
-		"360IQ B2B CRM: Setup Your Corporate Admin Credentials",
-		fmt.Sprintf(
-			"Dear Administrator,\n\nA new corporate setup token has been issued for '%s'.\n\n1. Setup your admin account:\n%s\n\n2. Log in to dashboard:\n%s/login\n\nThis token is valid for 7 days.",
-			request.CompanyName, claimURL, s.frontendBaseURL(),
-		),
-	)
-
-	s.writeAuditLog(dbConn, request.TenantID, "RESEND_INVITATION", "onboarding_invitations", invitation.ID.String(),
+	s.writeReviewerAuditLog(request.TenantID, "RESEND_INVITATION", "onboarding_invitations", invitation.ID.String(),
 		fmt.Sprintf("Invitation resent to: %s", targetEmail))
 
 	return nil
