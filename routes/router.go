@@ -18,6 +18,7 @@ import (
 	"backend/modules/maker_checker"
 	"backend/modules/onboarding"
 	"backend/modules/captures"
+	"backend/modules/contracts"
 	"backend/modules/profiles"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
@@ -81,6 +82,7 @@ func (r *Router) Setup(
 	accountHandler accounts.Handler,
 	profilesHandler *profiles.Handler,
 	capturesHandler *captures.Handler,
+	contractsHandler *contracts.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -172,6 +174,7 @@ func (r *Router) Setup(
 	r.setupAccountRoutes(api, accountHandler)
 	r.setupProfileRoutes(api, profilesHandler)
 	r.setupCaptureRoutes(api, capturesHandler)
+	r.setupContractRoutes(api, contractsHandler)
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

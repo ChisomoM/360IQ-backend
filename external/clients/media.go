@@ -96,16 +96,25 @@ func (c *GeminiClient) GenerateFromMedia(ctx context.Context, req MediaRequest) 
 
 var claudeImageTypes = map[string]bool{"image/jpeg": true, "image/png": true, "image/webp": true, "image/gif": true}
 
-// GenerateFromMedia reads an image. The Claude API takes no audio here, so audio
-// returns ErrMediaUnsupported and the caller moves to the next provider.
+// GenerateFromMedia reads an image or a PDF. The Claude API takes no audio here, so
+// audio returns ErrMediaUnsupported and the caller moves to the next provider.
 func (c *ClaudeClient) GenerateFromMedia(ctx context.Context, req MediaRequest) (string, error) {
-	if !claudeImageTypes[strings.ToLower(req.MIME)] {
+	mime := strings.ToLower(req.MIME)
+	block := map[string]interface{}{"type": "image", "source": map[string]string{"type": "base64", "media_type": req.MIME, "data": base64.StdEncoding.EncodeToString(req.Data)}}
+	maxTokens := 2048
+	switch {
+	case claudeImageTypes[mime]:
+	case mime == "application/pdf":
+		// a scanned contract: the whole document, read page by page, needs a longer answer
+		block["type"] = "document"
+		maxTokens = 16000
+	default:
 		return "", ErrMediaUnsupported
 	}
 	body, err := json.Marshal(map[string]interface{}{
-		"model": c.model, "max_tokens": 2048,
+		"model": c.model, "max_tokens": maxTokens,
 		"messages": []map[string]interface{}{{"role": "user", "content": []map[string]interface{}{
-			{"type": "image", "source": map[string]string{"type": "base64", "media_type": req.MIME, "data": base64.StdEncoding.EncodeToString(req.Data)}},
+			block,
 			{"type": "text", "text": req.Prompt},
 		}}},
 	})

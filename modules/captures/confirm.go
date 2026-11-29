@@ -736,13 +736,14 @@ func (e *engine) timeline() error {
 // signals records each confirmed fact once, with everything ValueIQ needs.
 func (e *engine) signals() error {
 	now := time.Now().UTC()
+	captureID := e.c.ID
 	for _, it := range e.items {
 		if it.Skip || !it.Confirmed {
 			continue
 		}
 		s := models.LeadSignal{
 			TenantBaseModel: models.TenantBaseModel{TenantID: e.actor.TenantID},
-			CaptureID:       e.c.ID, ItemID: it.ID, SignalType: it.Spec.Signal, Field: it.Spec.Key, ProfileField: it.Spec.Profile,
+			CaptureID:       &captureID, ItemID: it.ID, SignalType: it.Spec.Signal, Field: it.Spec.Key, ProfileField: it.Spec.Profile,
 			Value: it.Value, SourceType: e.c.Method, SourceTrust: SourceTrust(e.c.Method, it.Basis), TrustBasis: it.Basis,
 			AIConfidence: it.Conf, Origin: it.Origin, LeadSource: e.c.EventName,
 			CapturedAt: e.c.CreatedAt, ConfirmedAt: now, ConfirmedBy: e.actor.UserID,

@@ -546,3 +546,42 @@ func extractPDF(data []byte) (string, error) {
 	}
 	return sb.String(), nil
 }
+
+// ExtractPages returns the text of a file page by page, for callers that need to
+// say where something was found (ContractIQ citations). PDFs give one entry per
+// page; .docx and .txt have no pages and give one entry. ExtractText is unchanged.
+func ExtractPages(data []byte, ext string) (pages []string, err error) {
+	switch strings.ToLower(ext) {
+	case ".pdf":
+		defer func() {
+			if r := recover(); r != nil { // a damaged PDF can make the reader panic
+				pages, err = nil, fmt.Errorf("reading pdf: %v", r)
+			}
+		}()
+		r, err := pdf.NewReader(bytes.NewReader(data), int64(len(data)))
+		if err != nil {
+			return nil, fmt.Errorf("reading pdf: %w", err)
+		}
+		out := make([]string, 0, r.NumPage())
+		for i := 1; i <= r.NumPage(); i++ {
+			page := r.Page(i)
+			text := ""
+			if !page.V.IsNull() {
+				if t, err := page.GetPlainText(nil); err == nil {
+					text = t
+				}
+			}
+			out = append(out, text)
+		}
+		return out, nil
+	case ".docx":
+		t, err := extractDOCX(data)
+		if err != nil {
+			return nil, err
+		}
+		return []string{t}, nil
+	case ".txt":
+		return []string{string(data)}, nil
+	}
+	return nil, fmt.Errorf("text extraction not supported for file type: %s", ext)
+}

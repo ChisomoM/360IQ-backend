@@ -46,17 +46,21 @@ type Capture struct {
 	Result      string     `json:"-" gorm:"type:text"` // JSON, stored so a repeated confirm returns the same answer
 }
 
-// LeadSignal is one confirmed fact from a capture, kept with everything ValueIQ
-// needs later: what, how sure, where from, how far to trust it, when, and about whom.
+// LeadSignal is one confirmed fact from a capture or a contract, kept with
+// everything ValueIQ needs later: what, how sure, where from, how far to trust
+// it, when, and about whom. Exactly one of CaptureID and ContractID is set.
 type LeadSignal struct {
 	TenantBaseModel
-	CaptureID    uuid.UUID  `json:"capture_id" gorm:"type:uuid;not null;uniqueIndex:ux_lead_signals_item,priority:1"`
-	ItemID       string     `json:"item_id" gorm:"not null;uniqueIndex:ux_lead_signals_item,priority:2"` // field id within the capture
+	CaptureID    *uuid.UUID `json:"capture_id" gorm:"type:uuid;uniqueIndex:ux_lead_signals_item,priority:1"`
+	ContractID   *uuid.UUID `json:"contract_id" gorm:"type:uuid;index"`
+	ItemID       string     `json:"item_id" gorm:"not null;uniqueIndex:ux_lead_signals_item,priority:2"` // field id within the capture or contract
 	SignalType   string     `json:"signal_type" gorm:"not null;index"`                                   // PERSON_DETAIL | COMPANY_DETAIL | NEED | BUDGET | TIMELINE | CONNECTION | NEXT_STEP | NOTE
 	Field        string     `json:"field" gorm:"not null"`                                               // capture key, e.g. person_email
 	ProfileField string     `json:"profile_field"`                                                       // profile field it was applied to, if any
 	Value        string     `json:"value" gorm:"type:text"`
-	SourceType   string     `json:"source_type" gorm:"not null"` // FORM | CARD | VOICE | NOTE
+	SourceType   string     `json:"source_type" gorm:"not null"` // FORM | CARD | VOICE | NOTE | CONTRACT
+	Category     string     `json:"category"`                    // contract signals: FINANCIAL | LONGEVITY | STRATEGIC | RISK
+	CurrentUntil *time.Time `json:"current_until"`               // contract signals do not decay before this date (the contract end)
 	SourceTrust  float64    `json:"source_trust"`                // 0..1, see modules/captures/trust.go
 	TrustBasis   string     `json:"trust_basis"`                 // USER_ENTERED | USER_EDITED | USER_CONFIRMED_AI
 	AIConfidence *float64   `json:"ai_confidence"`               // the model's own confidence, when AI produced the value

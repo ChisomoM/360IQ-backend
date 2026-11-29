@@ -8,6 +8,7 @@ import (
 
 	"backend/models"
 	"backend/modules/profiles"
+	"backend/services"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -375,6 +376,8 @@ type SignalView struct {
 	LeadSource  string     `json:"lead_source"`
 	CapturedAt  time.Time  `json:"captured_at"`
 	CaptureID   string     `json:"capture_id"`
+	ContractID  string     `json:"contract_id,omitempty"`
+	Category    string     `json:"category,omitempty"`
 	ContactID   *uuid.UUID `json:"contact_id"`
 	AccountID   *uuid.UUID `json:"account_id"`
 }
@@ -396,7 +399,19 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 		return nil, err
 	}
 	out := make([]SignalView, 0, len(rows))
+	visible := map[uuid.UUID]bool{}
 	for _, r := range rows {
+		// a contract signal is shown only to people who may open that contract
+		if r.ContractID != nil {
+			ok, seen := visible[*r.ContractID]
+			if !seen {
+				ok = contractVisible(db, actor, *r.ContractID)
+				visible[*r.ContractID] = ok
+			}
+			if !ok {
+				continue
+			}
+		}
 		val := r.Value
 		if !actor.CanSeeSensitive && keyIsSensitive(r.Field) {
 			val = MaskedValue(r.Field, val)
@@ -404,7 +419,7 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 		out = append(out, SignalView{
 			ID: r.ID.String(), SignalType: r.SignalType, Field: r.Field, Value: val, SourceType: r.SourceType, SourceTrust: r.SourceTrust,
 			TrustBasis: r.TrustBasis, Confidence: r.AIConfidence, Origin: r.Origin, LeadSource: r.LeadSource, CapturedAt: r.CapturedAt,
-			CaptureID: r.CaptureID.String(), ContactID: r.ContactID, AccountID: r.AccountID,
+			CaptureID: idString(r.CaptureID), ContractID: idString(r.ContractID), Category: r.Category, ContactID: r.ContactID, AccountID: r.AccountID,
 		})
 	}
 	return out, nil
@@ -425,4 +440,23 @@ func (s *Service) Media(db *gorm.DB, actor profiles.Actor, c *models.Capture, ki
 		return nil, "", ErrNotFound
 	}
 	return data, c.MediaMIME, nil
+}
+
+func idString(id *uuid.UUID) string {
+	if id == nil {
+		return ""
+	}
+	return id.String()
+}
+
+// contractVisible reports whether the actor may open the contract: they need
+// contracts.view and access to the contract's document under the document rules.
+func contractVisible(db *gorm.DB, actor profiles.Actor, contractID uuid.UUID) bool {
+	if actor.User == nil || !services.UserHasPermission(clean(db), actor.User, "contracts.view") {
+		return false
+	}
+	var doc models.Document
+	err := clean(db).Where("tenant_id = ? AND id = (SELECT document_id FROM contracts WHERE tenant_id = ? AND id = ? AND deleted_at IS NULL)",
+		actor.TenantID, actor.TenantID, contractID).First(&doc).Error
+	return err == nil && services.CanAccessDocument(clean(db), actor.User, &doc)
 }

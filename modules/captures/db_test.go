@@ -260,7 +260,7 @@ func TestConfirmCreatesLinkedProfilesSignalsAndTimeline(t *testing.T) {
 	}
 	for _, s := range sigs {
 		if s.Value == "" || s.Field == "" || s.SignalType == "" || s.SourceType != "CARD" || s.SourceTrust <= 0 || s.TrustBasis == "" ||
-			s.CapturedAt.IsZero() || s.ConfirmedAt.IsZero() || s.CaptureID != c.ID || s.LeadSource != "Mulungushi Expo 2026" || s.TenantID != tenantA || s.Origin == "" {
+			s.CapturedAt.IsZero() || s.ConfirmedAt.IsZero() || s.CaptureID == nil || *s.CaptureID != c.ID || s.LeadSource != "Mulungushi Expo 2026" || s.TenantID != tenantA || s.Origin == "" {
 			t.Errorf("incomplete signal: %+v", s)
 		}
 		if s.Field == "person_phone" {
