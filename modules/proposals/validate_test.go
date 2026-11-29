@@ -169,12 +169,32 @@ func TestMergeEvidenceAndWarnings(t *testing.T) {
 }
 
 func TestStepText(t *testing.T) {
-	got := stepText(`{"results":[{"title":"Team","text":"Chipo Banda, CFO"}],"n":1}`)
+	got := stepText(`{"results":[{"title":"Team","text":"Chipo Banda, CFO"}],"n":1}`, "")
 	if !strings.Contains(got, "Chipo Banda, CFO") || !strings.Contains(got, "Team") {
 		t.Errorf("json: %q", got)
 	}
-	if stepText("plain page text") != "plain page text" {
+	if stepText("plain page text", "https://a.example") != "plain page text" {
 		t.Error("non-JSON response is used as is")
+	}
+
+	// only the cited page's text counts
+	two := `[{"url":"https://a.example/team/","text":"Alpha fact"},{"url":"https://b.example","text":"Beta fact"}]`
+	got = stepText(two, "https://A.example/team#top")
+	if !strings.Contains(got, "Alpha fact") || strings.Contains(got, "Beta fact") {
+		t.Errorf("cited page only: %q", got)
+	}
+	if got := stepText(two, "https://c.example"); got != "" {
+		t.Errorf("a page the step does not hold is unavailable: %q", got)
+	}
+	// a fetched page: the body is the plain-text source
+	fetch := `{"type":"web_fetch_tool_result","content":{"type":"web_fetch_result","url":"https://a.example","content":{"type":"document","title":"A","source":{"type":"text","media_type":"text/plain","data":"Fetched body"}}}}`
+	if got := stepText(fetch, "https://a.example"); !strings.Contains(got, "Fetched body") {
+		t.Errorf("fetch: %q", got)
+	}
+	// a search result has no readable body, so its quotes cannot be checked
+	search := `{"type":"web_search_tool_result","content":[{"type":"web_search_result","url":"https://a.example","title":"A","encrypted_content":"xyz"}]}`
+	if got := stepText(search, "https://a.example"); got != "" {
+		t.Errorf("search result: %q", got)
 	}
 }
 

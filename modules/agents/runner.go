@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"slices"
 	"time"
 
@@ -166,12 +166,12 @@ func (r *rRun) execute(ctx context.Context, runID uuid.UUID) error {
 	if c, err := r.isCancelled(); err != nil {
 		return err
 	} else if c {
-		return r.finish(ctx, RunCancelled, rStopCancelled, "")
+		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	}
 
 	def, ok := r.e.Registry.rAgent(r.run.Agent)
 	if !ok {
-		return r.finish(ctx, RunFailed, rStopUnknownAgent, rErrKindUnknownAgent)
+		return r.finish(ctx, RunFailed, StopUnknownAgent, rErrKindUnknownAgent)
 	}
 	r.def, r.haveDef = def, true
 
@@ -190,12 +190,12 @@ func (r *rRun) execute(ctx context.Context, runID uuid.UUID) error {
 	}
 	r.actor = actor
 	if !ok {
-		return r.finish(ctx, RunFailed, rStopForbidden, rErrKindForbidden)
+		return r.finish(ctx, RunFailed, StopForbidden, rErrKindForbidden)
 	}
 	if allowed, err := r.permitted(def.Permission); err != nil {
 		return err
 	} else if !allowed {
-		return r.finish(ctx, RunFailed, rStopForbidden, rErrKindForbidden)
+		return r.finish(ctx, RunFailed, StopForbidden, rErrKindForbidden)
 	}
 
 	r.budget = r.def.Budget
@@ -382,14 +382,14 @@ func rStrings(v any) []string {
 // startConversation builds the first user message and stores it as a NOTE step.
 func (r *rRun) startConversation(ctx context.Context) error {
 	if r.def.Prompt == nil {
-		return r.finish(ctx, RunFailed, rStopError, rErrKindPrompt)
+		return r.finish(ctx, RunFailed, StopError, rErrKindPrompt)
 	}
 	text, err := r.def.Prompt(ctx, r.toolCtx(), json.RawMessage(rOr(r.run.Input, "{}")))
 	if err != nil {
 		if ctx.Err() != nil {
 			return r.shutdownOrCancel(ctx)
 		}
-		return r.finish(ctx, RunFailed, rStopError, rErrKindPrompt)
+		return r.finish(ctx, RunFailed, StopError, rErrKindPrompt)
 	}
 	msg := anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(text))
 	raw, err := json.Marshal(msg)
@@ -428,7 +428,7 @@ func (r *rRun) loop(ctx context.Context) error {
 			case string(anthropic.BetaStopReasonMaxTokens), "model_context_window_exceeded":
 				return r.limitStop(ctx, stop, rErrKindLimit)
 			default:
-				return r.finish(ctx, RunSucceeded, rStopDone, "")
+				return r.finish(ctx, RunSucceeded, StopDone, "")
 			}
 		}
 		if err := r.modelTurn(ctx); err != nil {
@@ -450,7 +450,7 @@ func (r *rRun) control(ctx context.Context, check func(Budget, Spent) string) er
 		return err
 	}
 	if c {
-		return r.finish(ctx, RunCancelled, rStopCancelled, "")
+		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	}
 	if ctx.Err() != nil {
 		return r.shutdownOrCancel(ctx)
@@ -509,16 +509,62 @@ func (r *rRun) finish(ctx context.Context, status RunStatus, stop, kind string) 
 	if res.RowsAffected == 0 {
 		return rExit{}
 	}
-	if r.haveDef && r.def.OnFinish != nil {
-		if err := r.def.OnFinish(context.WithoutCancel(ctx), r.toolCtx(), status); err != nil {
-			log.Printf("agents: run %s: OnFinish for %s failed: %v", r.run.ID, r.run.Agent, err)
-		}
-	}
+	r.onFinish(ctx, status)
 	return rExit{}
 }
 
-// wait sets WAITING with a backoff and hands the delay to the worker.
-func (r *rRun) wait(cause error) error {
+// onFinish calls the definition's OnFinish, if any. Its errors are logged.
+func (r *rRun) onFinish(ctx context.Context, status RunStatus) {
+	if !r.haveDef || r.def.OnFinish == nil {
+		return
+	}
+	if err := r.def.OnFinish(context.WithoutCancel(ctx), r.toolCtx(), status); err != nil {
+		r.e.logger().Error("agents: OnFinish failed", "run_id", r.run.ID, "agent", r.run.Agent, "error", err)
+	}
+}
+
+// logger is the queue's logger, or slog.Default() when no queue is open.
+func (e *Engine) logger() *slog.Logger {
+	if q, err := e.qGet(); err == nil && q.log != nil {
+		return q.log
+	}
+	return slog.Default()
+}
+
+// rNotifyFinish calls OnFinish for a run that was ended outside Execute (the
+// reaper giving up on it, or a cancel while nothing was executing it). It is
+// called after the final status is stored; failures are logged only.
+func (e *Engine) rNotifyFinish(ctx context.Context, db *gorm.DB, tenantID string, runID uuid.UUID, status RunStatus) {
+	r := &rRun{
+		e:      e,
+		db:     db.Session(&gorm.Session{NewDB: true}).WithContext(context.WithoutCancel(ctx)),
+		tenant: tenantID,
+	}
+	if err := r.db.Where("tenant_id = ? AND id = ?", tenantID, runID).First(&r.run).Error; err != nil {
+		e.logger().Error("agents: load finished run", "run_id", runID, "error", err)
+		return
+	}
+	def, ok := e.Registry.rAgent(r.run.Agent)
+	if !ok || def.OnFinish == nil {
+		return
+	}
+	r.def, r.haveDef = def, true
+	// The starting user may be gone by now; OnFinish still runs.
+	actor, _, err := r.loadActor()
+	if err != nil {
+		e.logger().Error("agents: load actor of finished run", "run_id", runID, "error", err)
+		return
+	}
+	r.actor = actor
+	r.onFinish(ctx, status)
+}
+
+// wait sets WAITING with a backoff and hands the delay to the worker. A run
+// that has already resumed too often fails instead of waiting for ever.
+func (r *rRun) wait(ctx context.Context, cause error) error {
+	if r.attempt-r.run.Crashes >= rMaxWaitAttempts {
+		return r.limitStop(ctx, StopProviderUnavailable, rErrKindLimit)
+	}
 	r.tickWall()
 	delay := rBackoff(r.attempt)
 	next := r.now().Add(delay)
@@ -547,7 +593,7 @@ func (r *rRun) shutdownOrCancel(ctx context.Context) error {
 		return err
 	}
 	if c {
-		return r.finish(ctx, RunCancelled, rStopCancelled, "")
+		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	}
 	r.tickWall()
 	r.guard().Updates(map[string]any{"spent": r.spentJSON(), "cost_micro": r.spent.CostMicroUSD})
@@ -697,7 +743,7 @@ func (r *rRun) modelTurn(ctx context.Context) error {
 		return r.turnFailed(ctx, req, resp, err)
 	}
 	if resp == nil || resp.Message == nil {
-		return r.finish(ctx, RunFailed, rStopError, rErrKindFatal)
+		return r.finish(ctx, RunFailed, StopError, rErrKindFatal)
 	}
 	r.account(resp.Usage, resp.Message)
 
@@ -750,25 +796,25 @@ func (r *rRun) turnFailed(ctx context.Context, req llm.TurnRequest, resp *llm.Tu
 	if c, cerr := r.isCancelled(); cerr != nil {
 		return cerr
 	} else if c {
-		return r.finish(ctx, RunCancelled, rStopCancelled, "")
+		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	}
 	switch llm.KindOf(err) {
 	case llm.KindRetryable:
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return r.shutdownOrCancel(ctx)
 		}
-		return r.wait(err)
+		return r.wait(ctx, err)
 	case llm.KindRefusal:
-		return r.finish(ctx, RunFailed, rStopRefusal, rErrKindRefusal)
+		return r.finish(ctx, RunFailed, StopRefusal, rErrKindRefusal)
 	case llm.KindNotConfigured:
-		return r.finish(ctx, RunFailed, rStopNotConfigured, rErrKindNotConfigured)
+		return r.finish(ctx, RunFailed, StopNotConfigured, rErrKindNotConfigured)
 	case llm.KindCancelled:
 		if ctx.Err() != nil {
 			return r.shutdownOrCancel(ctx)
 		}
-		return r.finish(ctx, RunCancelled, rStopCancelled, "")
+		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	default:
-		return r.finish(ctx, RunFailed, rStopError, rErrKindFatal)
+		return r.finish(ctx, RunFailed, StopError, rErrKindFatal)
 	}
 }
 
@@ -825,7 +871,7 @@ func (r *rRun) runTools(ctx context.Context) error {
 		if ok, err := r.permitted(r.def.Permission); err != nil {
 			return err
 		} else if !ok {
-			return r.finish(ctx, RunFailed, rStopForbidden, rErrKindForbidden)
+			return r.finish(ctx, RunFailed, StopForbidden, rErrKindForbidden)
 		}
 		block, err := r.callTool(ctx, u)
 		if err != nil {

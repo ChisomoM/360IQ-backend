@@ -85,7 +85,7 @@ func (s *Service) EnsureExtracted(ctx context.Context, db *gorm.DB, actor profil
 	if err != nil {
 		return err
 	}
-	return s.ensure(ctx, db, doc, actor.UserID)
+	return s.ensure(ctx, db, doc, actor.UserID, true)
 }
 
 // Search runs full-text search over documents the actor may open. Only the

@@ -145,13 +145,54 @@ func TestExtractScannedPDFNatively(t *testing.T) {
 	}
 }
 
+func TestMixedPDFTypedAtUploadScannedOnRead(t *testing.T) {
+	db, files := setup(t)
+	owner := testdb.User(t, db, tenant, "user")
+	doc := mkDoc(t, db, files, owner, "Mixed", "public", "documents/mixed.pdf",
+		makePDF([]string{"Zambezi supply contract page one", "", "Payment within thirty days"}))
+	fake := llmtest.New()
+	s := &Service{Files: files, LLM: fake}
+	ctx, a := context.Background(), actorFor(owner)
+
+	// at upload: typed pages only, no model call
+	if err := s.ExtractTyped(ctx, db, tenant, doc.ID); err != nil {
+		t.Fatalf("extract typed: %v", err)
+	}
+	c, err := s.Counts(ctx, db, a, doc.ID)
+	if err != nil || c != (PageCounts{Total: 3, Typed: 2, Scanned: 1, Pending: 1}) {
+		t.Fatalf("counts after upload: %+v %v", c, err)
+	}
+	if len(fake.Requests()) != 0 {
+		t.Fatal("the model must not be called at upload")
+	}
+	hits, err := s.Search(ctx, db, a, "Zambezi", 10)
+	if err != nil || len(hits) != 1 {
+		t.Fatalf("typed text is searchable at once: %v %+v", err, hits)
+	}
+	id := doc.ID
+	if _, ok, _ := s.Text(ctx, db, tenant, proposals.Evidence{Kind: proposals.EvidenceDocument, DocumentID: &id, Page: 2}); ok {
+		t.Fatal("an unread page has no checkable text")
+	}
+
+	// first read: only the scanned page goes to the model
+	fake.Push(nativeReply(nativePage{2, "Signed in Lusaka"}), nil)
+	pages, err := s.ReadPages(ctx, db, a, doc.ID, 1, 3)
+	if err != nil || len(pages) != 3 || pages[1].Text != "Signed in Lusaka" {
+		t.Fatalf("read: %v %+v", err, pages)
+	}
+	c, _ = s.Counts(ctx, db, a, doc.ID)
+	if c != (PageCounts{Total: 3, Typed: 2, Scanned: 1}) || len(fake.Requests()) != 1 {
+		t.Fatalf("counts after read: %+v, calls %d", c, len(fake.Requests()))
+	}
+}
+
 func TestUnsupportedAndPlainText(t *testing.T) {
 	db, files := setup(t)
 	owner := testdb.User(t, db, tenant, "user")
-	img := mkDoc(t, db, files, owner, "Logo", "public", "documents/logo.png", []byte("\x89PNG"))
+	archive := mkDoc(t, db, files, owner, "Archive", "public", "documents/files.zip", []byte("PK"))
 	s := &Service{Files: files}
-	if err := s.EnsureExtracted(context.Background(), db, profiles.Actor{TenantID: tenant}, img.ID); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("png: want ErrUnsupported, got %v", err)
+	if err := s.EnsureExtracted(context.Background(), db, profiles.Actor{TenantID: tenant}, archive.ID); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("zip: want ErrUnsupported, got %v", err)
 	}
 	txt := mkDoc(t, db, files, owner, "Notes", "public", "documents/notes.txt", []byte("Meeting with Copperbelt Mining"))
 	// A system actor (no user) may extract.

@@ -28,7 +28,7 @@ import (
 const (
 	StatusProposed   = "PROPOSED"
 	StatusApproved   = "APPROVED"
-	StatusDenied     = "DENIED"
+	StatusDenied     = "DENIED" // returned by Deny; the row itself is deleted
 	StatusSuperseded = "SUPERSEDED" // replaced by a newer proposal with the same fingerprint
 )
 
@@ -112,13 +112,12 @@ type SourceText interface {
 
 // Errors.
 var (
-	ErrNotFound    = errors.New("proposal not found")
-	ErrNotPending  = errors.New("proposal is no longer waiting for review")
-	ErrInvalid     = errors.New("proposal is not valid")
-	ErrSuppressed  = errors.New("a person already denied this proposal")
-	ErrNoHook      = errors.New("no approval hook is registered for this proposal type")
-	ErrForbidden   = errors.New("you do not have permission to review this proposal")
-	ErrReasonEmpty = errors.New("a reason is required")
+	ErrNotFound   = errors.New("proposal not found")
+	ErrNotPending = errors.New("proposal is no longer waiting for review")
+	ErrInvalid    = errors.New("proposal is not valid")
+	ErrSuppressed = errors.New("this exact proposal was already approved")
+	ErrNoHook     = errors.New("no approval hook is registered for this proposal type")
+	ErrForbidden  = errors.New("you do not have permission to review this proposal")
 )
 
 // Service is the proposal lifecycle. Method bodies belong to Q3.
@@ -128,8 +127,6 @@ type Service struct {
 	Now     func() time.Time
 	// HasPermission checks a user's permission code (wired by the lead to rbac).
 	HasPermission func(db *gorm.DB, userID uuid.UUID, code string) (bool, error)
-	// DeniedRetention is how long denied content is kept before purge.
-	DeniedRetention time.Duration
 }
 
 // RegisterHook adds the hook for its type.
@@ -141,8 +138,8 @@ func (s *Service) RegisterHook(h ApprovalHook) {
 }
 
 // Create validates and stores a proposal. Duplicates (same fingerprint and
-// still PROPOSED) merge evidence into the existing one. A fingerprint a person
-// denied returns ErrSuppressed.
+// still PROPOSED) merge evidence into the existing one. An exact repeat of an
+// approved proposal (fingerprint, subject and content) returns ErrSuppressed.
 func (s *Service) Create(ctx context.Context, db *gorm.DB, tenantID string, in NewProposal) (*models.Proposal, error) {
 	return s.create(ctx, db, tenantID, in)
 }
@@ -157,7 +154,9 @@ func (s *Service) Approve(db *gorm.DB, actor profiles.Actor, id uuid.UUID, edite
 	return s.approve(db, actor, id, edited, reason)
 }
 
-// Deny marks the proposal DENIED with a required reason and suppresses its fingerprint.
+// Deny deletes the proposal for good and writes an audit row. It returns the
+// proposal as it was, marked DENIED. Nothing blocks the claim being proposed
+// again. The reason is optional and is not kept after the deletion.
 func (s *Service) Deny(db *gorm.DB, actor profiles.Actor, id uuid.UUID, reason string) (*models.Proposal, error) {
 	return s.deny(db, actor, id, reason)
 }

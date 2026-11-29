@@ -101,7 +101,7 @@ func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 	}
 
 	if !services.CanAccessDocument(tenantDB, &actor, doc) {
-		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
 	text, err := h.extractionService.ExtractText(tenantID, doc.FilePath)
@@ -158,7 +158,7 @@ func (h *AIHandler) AnalyzeDocument(c echo.Context) error {
 	}
 
 	if !services.CanAccessDocument(tenantDB, &actor, doc) {
-		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
 	text, err := h.extractionService.ExtractText(tenantID, doc.FilePath)
@@ -212,7 +212,7 @@ func (h *AIHandler) GetDocumentChartData(c echo.Context) error {
 	}
 
 	if !services.CanAccessDocument(tenantDB, &actor, doc) {
-		return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
+		return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 	}
 
 	// Validate file type — only spreadsheets produce chart-able data
@@ -300,7 +300,7 @@ func (h *AIHandler) Chat(c echo.Context) error {
 
 		// Check access permissions
 		if !services.CanAccessDocument(tenantDB, &actor, doc) {
-			return c.JSON(http.StatusForbidden, response.Error("You do not have permission to access this document"))
+			return c.JSON(http.StatusNotFound, response.Error("Document not found"))
 		}
 
 		// Extract document text
@@ -382,7 +382,7 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 			return c.JSON(http.StatusNotFound, response.Error("Document not found: "+idStr))
 		}
 		if !services.CanAccessDocument(tenantDB, &actor, doc) {
-			return c.JSON(http.StatusForbidden, response.Error("Forbidden: no access to document "+idStr))
+			return c.JSON(http.StatusNotFound, response.Error("Document not found: "+idStr))
 		}
 		ext := strings.ToLower(filepath.Ext(doc.FileName))
 		if ext != ".xlsx" && ext != ".xls" && ext != ".csv" {

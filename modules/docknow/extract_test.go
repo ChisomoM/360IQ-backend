@@ -1,10 +1,13 @@
 package docknow
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"strings"
 	"testing"
 
@@ -55,43 +58,54 @@ func makePDF(pages []string) []byte {
 
 func TestPDFPagesReadsTextLayer(t *testing.T) {
 	data := makePDF([]string{"Lusaka supply contract page one", "Payment terms are thirty days"})
-	pages, n, err := pdfPages(data)
+	pages, err := pdfPages(data)
 	if err != nil {
 		t.Fatalf("pdfPages: %v", err)
 	}
-	if n != 2 || len(pages) != 2 {
-		t.Fatalf("want 2 pages, got n=%d len=%d", n, len(pages))
+	if len(pages) != 2 {
+		t.Fatalf("want 2 pages, got %d", len(pages))
 	}
-	if !strings.Contains(pages[0], "Lusaka") || !strings.Contains(pages[1], "thirty") {
-		t.Fatalf("unexpected text: %q", pages)
+	if !strings.Contains(pages[0].Text, "Lusaka") || !strings.Contains(pages[1].Text, "thirty") {
+		t.Fatalf("unexpected text: %+v", pages)
 	}
-	if looksScanned(pages) {
-		t.Fatal("text PDF must not look scanned")
+	if pages[0].Scanned || pages[1].Scanned {
+		t.Fatal("typed pages must not count as scanned")
+	}
+}
+
+func TestPDFPagesChecksEachPage(t *testing.T) {
+	pages, err := pdfPages(makePDF([]string{"Zambezi supply contract page one", "", "Payment within thirty days"}))
+	if err != nil {
+		t.Fatalf("pdfPages: %v", err)
+	}
+	if len(pages) != 3 || pages[0].Scanned || !pages[1].Scanned || pages[2].Scanned {
+		t.Fatalf("only the middle page is scanned: %+v", pages)
 	}
 }
 
 func TestPDFPagesBadInput(t *testing.T) {
-	if _, _, err := pdfPages([]byte("%PDF-1.4 not really")); err == nil {
+	if _, err := pdfPages([]byte("%PDF-1.4 not really")); err == nil {
 		t.Fatal("want an error for a broken PDF")
 	}
 }
 
-func TestLooksScanned(t *testing.T) {
+func TestPageIsScanned(t *testing.T) {
+	enough := strings.Repeat("a", ScannedMinCharsPerPage)
 	cases := []struct {
-		name  string
-		pages []string
-		want  bool
+		name   string
+		text   string
+		pixels int64
+		want   bool
 	}{
-		{"no pages", nil, true},
-		{"all blank", []string{"", "  \n "}, true},
-		{"only symbols", []string{strings.Repeat(". - ", 50)}, true},
-		{"just under threshold", []string{strings.Repeat("a", ScannedMinCharsPerPage-1)}, true},
-		{"at threshold", []string{strings.Repeat("a", ScannedMinCharsPerPage)}, false},
-		{"average over pages", []string{strings.Repeat("a", 2*ScannedMinCharsPerPage), ""}, false},
-		{"average under", []string{strings.Repeat("a", ScannedMinCharsPerPage), "", ""}, true},
+		{"blank", "  \n ", 0, true},
+		{"only symbols", strings.Repeat(". - ", 50), 0, true},
+		{"just under threshold", enough[1:], 0, true},
+		{"typed", enough, 0, false},
+		{"typed with a logo", enough, 40_000, false},
+		{"typed over a scan", enough, LargeImagePixels, true},
 	}
 	for _, c := range cases {
-		if got := looksScanned(c.pages); got != c.want {
+		if got := pageIsScanned(c.text, c.pixels); got != c.want {
 			t.Errorf("%s: got %v want %v", c.name, got, c.want)
 		}
 	}
@@ -137,7 +151,11 @@ func TestFileKind(t *testing.T) {
 		{"documents/x.txt", "", nil, kindPlain},
 		{"documents/x.docx", "", nil, kindExtractor},
 		{"documents/x.csv", "", nil, kindExtractor},
-		{"documents/x.png", "", nil, kindOther},
+		{"documents/x.png", "", nil, kindImage},
+		{"documents/x.JPEG", "", nil, kindImage},
+		{"documents/x", "", []byte("\xff\xd8\xff\xe0"), kindImage},
+		{"documents/x.pptx", "", nil, kindSlides},
+		{"documents/x.zip", "", nil, kindOther},
 		{"documents/x", "notes.md", nil, kindPlain},
 	}
 	for _, c := range cases {
@@ -156,21 +174,25 @@ func nativeReply(pages ...nativePage) *llm.TurnResponse {
 	return llmtest.JSON(map[string]any{"pages": pages})
 }
 
-func TestReadNativeKnownPages(t *testing.T) {
+func TestReadNativeSelectedPages(t *testing.T) {
 	fake := llmtest.New()
-	fake.Push(nativeReply(nativePage{1, "Scanned page one"}, nativePage{2, "Scanned page two"}, nativePage{9, "out of range"}), nil)
+	fake.Push(nativeReply(nativePage{2, "Scanned page two"}, nativePage{5, "Scanned page five"}, nativePage{3, "not asked for"}), nil)
 	s := &Service{LLM: fake}
 	meta := callMeta("tenant-a", [16]byte{1}, FeatureExtract)
-	pages, err := s.readNative(context.Background(), meta, nativeSource{Data: []byte("%PDF-1.4")}, 3)
+	pages, err := s.readNativePages(context.Background(), meta, nativeSource{Data: []byte("%PDF-1.4")}, []int{2, 5, 7})
 	if err != nil {
-		t.Fatalf("readNative: %v", err)
+		t.Fatalf("readNativePages: %v", err)
 	}
-	if len(pages) != 3 || pages[0] != "Scanned page one" || pages[1] != "Scanned page two" || pages[2] != "" {
-		t.Fatalf("pages: %q", pages)
+	// page 7 was not returned, so it is left out and stays pending
+	if len(pages) != 2 || pages[2] != "Scanned page two" || pages[5] != "Scanned page five" {
+		t.Fatalf("pages: %v", pages)
 	}
 	reqs := fake.Requests()
 	if len(reqs) != 1 {
 		t.Fatalf("want 1 call (3 pages fit one batch), got %d", len(reqs))
+	}
+	if p := reqs[0].Messages[0].OfUser.Content[1].OfText.Text; !strings.Contains(p, "2, 5, 7") {
+		t.Fatalf("prompt: %q", p)
 	}
 	r := reqs[0]
 	if r.Role != llm.RoleExtract || r.Meta.Feature != FeatureExtract || !r.Meta.Sensitive || r.Meta.TenantID != "tenant-a" || r.OutputSchema == nil {
@@ -197,7 +219,7 @@ func TestReadNativeUnknownPageCountBatches(t *testing.T) {
 	fake.Push(nativeReply(first...), nil)
 	fake.Push(nativeReply(nativePage{21, "p21"}, nativePage{22, "p22"}), nil)
 	s := &Service{LLM: fake}
-	pages, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{FileID: "file_9"}, 0)
+	pages, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{FileID: "file_9"})
 	if err != nil {
 		t.Fatalf("readNative: %v", err)
 	}
@@ -222,28 +244,30 @@ func TestReadNativeHalvesBatchOnTruncation(t *testing.T) {
 	cut := llmtest.Text(`{"pages":[{"page":1,"text":"lo`)
 	cut.Message.StopReason = "max_tokens"
 	fake.Push(cut, nil)
-	fake.Push(nativeReply(nativePage{1, "one"}, nativePage{2, "two"}), nil)
+	// two pages were cut off, so each is asked for on its own
+	fake.Push(nativeReply(nativePage{1, "one"}), nil)
+	fake.Push(nativeReply(nativePage{2, "two"}), nil)
 	s := &Service{LLM: fake}
-	pages, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, 2)
+	pages, err := s.readNativePages(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, []int{1, 2})
 	if err != nil {
-		t.Fatalf("readNative: %v", err)
+		t.Fatalf("readNativePages: %v", err)
 	}
-	if len(pages) != 2 || pages[1] != "two" {
-		t.Fatalf("pages: %q", pages)
+	if len(pages) != 2 || pages[2] != "two" {
+		t.Fatalf("pages: %v", pages)
 	}
-	if n := len(fake.Requests()); n != 2 {
-		t.Fatalf("want a retry, got %d calls", n)
+	if n := len(fake.Requests()); n != 3 {
+		t.Fatalf("want a retry in smaller batches, got %d calls", n)
 	}
 }
 
 func TestReadNativeNotConfigured(t *testing.T) {
 	s := &Service{LLM: llmtest.New().SetConfigured(false)}
-	_, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, 1)
+	_, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")})
 	if !errors.Is(err, ErrNotExtracted) {
 		t.Fatalf("want ErrNotExtracted, got %v", err)
 	}
 	s = &Service{}
-	if _, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, 1); !errors.Is(err, ErrNotExtracted) {
+	if _, err := s.readNativePages(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, []int{1}); !errors.Is(err, ErrNotExtracted) {
 		t.Fatalf("nil client: want ErrNotExtracted, got %v", err)
 	}
 }
@@ -251,17 +275,102 @@ func TestReadNativeNotConfigured(t *testing.T) {
 func TestReadNativeModelError(t *testing.T) {
 	fake := llmtest.New().PushError(llm.KindRetryable, errors.New("overloaded"))
 	s := &Service{LLM: fake}
-	_, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")}, 1)
+	_, err := s.readNative(context.Background(), llm.CallMeta{}, nativeSource{Data: []byte("x")})
 	if llm.KindOf(err) != llm.KindRetryable {
 		t.Fatalf("want retryable error kept, got %v", err)
 	}
 }
 
-func TestBucketName(t *testing.T) {
-	if b, err := bucketName(" Tenant_One "); err != nil || b != "tenant-one" {
-		t.Fatalf("got %q %v", b, err)
+// makePPTX builds the parts of a presentation the reader uses. order lists the
+// slide file numbers in presentation order.
+func makePPTX(t *testing.T, slides map[int]string, order []int) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	add := func(name, body string) {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write([]byte(body)); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if _, err := bucketName("ab"); err == nil {
-		t.Fatal("short name must fail")
+	var ids, rels strings.Builder
+	for i, n := range order {
+		fmt.Fprintf(&ids, `<p:sldId id="%d" r:id="rId%d"/>`, 256+i, n)
+		fmt.Fprintf(&rels, `<Relationship Id="rId%d" Target="slides/slide%d.xml"/>`, n, n)
+	}
+	add("ppt/presentation.xml", `<p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><p:sldIdLst>`+ids.String()+`</p:sldIdLst></p:presentation>`)
+	add("ppt/_rels/presentation.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`+rels.String()+`</Relationships>`)
+	for n, text := range slides {
+		add(fmt.Sprintf("ppt/slides/slide%d.xml", n), `<p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:txBody><a:p><a:r><a:t>`+text+`</a:t></a:r></a:p></p:txBody></p:sld>`)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestPPTXPagesInPresentationOrder(t *testing.T) {
+	data := makePPTX(t, map[int]string{1: "Second shown", 2: "First shown"}, []int{2, 1})
+	pages, err := pptxPages(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pages) != 2 || pages[0] != "First shown" || pages[1] != "Second shown" {
+		t.Fatalf("pages: %q", pages)
+	}
+	if pages, err := pptxPages(makePPTX(t, map[int]string{1: ""}, []int{1})); err != nil || pages != nil {
+		t.Fatalf("a deck with no text gives no pages: %q %v", pages, err)
+	}
+	if _, err := pptxPages([]byte("not a zip")); err == nil {
+		t.Fatal("want an error for a broken file")
+	}
+}
+
+func makePNG(t *testing.T, w, h int) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, w, h))); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+func TestPrepareImage(t *testing.T) {
+	small := makePNG(t, 40, 30)
+	got, mt, err := prepareImage(small)
+	if err != nil || mt != "image/png" || !bytes.Equal(got, small) {
+		t.Fatalf("a small image is sent as it is: %s %v", mt, err)
+	}
+	got, mt, err = prepareImage(makePNG(t, imageMaxEdge+400, 100))
+	if err != nil || mt != "image/jpeg" {
+		t.Fatalf("a wide image is scaled: %s %v", mt, err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(got))
+	if err != nil || cfg.Width > imageMaxEdge {
+		t.Fatalf("width %d %v", cfg.Width, err)
+	}
+	if _, _, err := prepareImage([]byte("GIF89a....")); !errors.Is(err, ErrUnsupported) {
+		t.Fatalf("gif: %v", err)
+	}
+}
+
+func TestReadImage(t *testing.T) {
+	fake := llmtest.New()
+	fake.Push(llmtest.JSON(map[string]any{"text": "Invoice 42"}), nil)
+	s := &Service{LLM: fake}
+	pages, err := s.readImage(context.Background(), callMeta("tenant-a", [16]byte{1}, FeatureExtract), makePNG(t, 20, 20))
+	if err != nil || len(pages) != 1 || pages[0] != "Invoice 42" {
+		t.Fatalf("pages %q %v", pages, err)
+	}
+	r := fake.Requests()[0]
+	if r.Role != llm.RoleExtract || r.OutputSchema == nil || r.Messages[0].OfUser.Content[0].OfImage == nil {
+		t.Fatalf("request: %+v", r)
+	}
+	s = &Service{}
+	if _, err := s.readImage(context.Background(), llm.CallMeta{}, makePNG(t, 2, 2)); !errors.Is(err, ErrNotExtracted) {
+		t.Fatalf("nil client: %v", err)
 	}
 }

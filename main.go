@@ -44,6 +44,7 @@ import (
 	"backend/routes"
 	"backend/services"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
 )
@@ -87,6 +88,13 @@ func main() {
 			sqlDB.Close()
 		}
 	}()
+
+	// Tenant ids must be UUIDs: agent runs refuse anything else.
+	if cfg.DefaultTenantID != "" {
+		if _, err := uuid.Parse(cfg.DefaultTenantID); err != nil {
+			sugar.Warnf("DEFAULT_TENANT_ID %q is not a UUID: agent runs will not start for this tenant", cfg.DefaultTenantID)
+		}
+	}
 
 	// Initialize MinIO
 	minioClient := db.GetMinClient(cfg)
@@ -194,6 +202,10 @@ func main() {
 		docFiles = docknow.NewMinioReader(minioClient)
 	}
 	docknowService := &docknow.Service{LLM: llmClient, Models: roles, Extractor: extractionService, Files: docFiles}
+	// Text that needs no AI is extracted as soon as a file is uploaded.
+	documentHandler.OnFileStored = func(tenantID string, documentID uuid.UUID) {
+		docknowService.ExtractInBackground(db.GetDB(), tenantID, documentID, sugar)
+	}
 
 	// Proposals: AI suggestions that a person edits, approves or denies.
 	proposalService := &proposals.Service{
@@ -201,8 +213,7 @@ func main() {
 			proposals.EvidenceWeb:      proposals.StepSource{},
 			proposals.EvidenceDocument: docknowService,
 		}},
-		HasPermission:   proposals.CheckPermission,
-		DeniedRetention: proposals.DefaultDeniedRetention,
+		HasPermission: proposals.CheckPermission,
 	}
 	proposalsHandler := proposals.NewHandler(proposalService)
 
@@ -372,16 +383,6 @@ func main() {
 		return nil
 	}); err != nil {
 		sugar.Fatalf("Failed to register the media sweep: %v", err)
-	}
-	// Denied proposals lose their content after the retention period; the fingerprint stays.
-	if err := agentEngine.Periodic("proposals.purge_denied", 6*time.Hour, func(ctx context.Context) error {
-		n, err := proposalService.Purge(ctx, db.GetDB())
-		if n > 0 {
-			sugar.Infof("Proposals purged: %d", n)
-		}
-		return err
-	}); err != nil {
-		sugar.Fatalf("Failed to register the proposals purge: %v", err)
 	}
 	if err := agentEngine.StartWorkers(context.Background()); err != nil {
 		sugar.Fatalf("Failed to start agent workers: %v", err)

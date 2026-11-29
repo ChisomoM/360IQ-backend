@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"backend/internal/llm"
@@ -79,28 +80,66 @@ func (src nativeSource) block() anthropic.BetaContentBlockParamUnion {
 	return b
 }
 
-// readNative asks Claude to transcribe the PDF page by page. knownPages is the
-// page count from the text layer, or 0 when the parser could not read it.
-// The result has one entry per page, page 1 first; pages the model skipped are
-// empty strings.
-func (s *Service) readNative(ctx context.Context, meta llm.CallMeta, src nativeSource, knownPages int) ([]string, error) {
+func (s *Service) requireModel() error {
 	if s.LLM == nil || !s.LLM.Configured() {
-		return nil, fmt.Errorf("%w: the PDF has no text layer and the model is not configured", ErrNotExtracted)
+		return fmt.Errorf("%w: the file has scanned content and the model is not configured", ErrNotExtracted)
+	}
+	return nil
+}
+
+// readNativePages asks Claude to transcribe only the given pages (ascending,
+// 1-based). A page the model did not return is left out of the result.
+func (s *Service) readNativePages(ctx context.Context, meta llm.CallMeta, src nativeSource, pages []int) (map[int]string, error) {
+	if err := s.requireModel(); err != nil {
+		return nil, err
+	}
+	got := map[int]string{}
+	batch := nativeBatchPages
+	for len(pages) > 0 {
+		n := min(batch, len(pages))
+		want := map[int]bool{}
+		list := make([]string, n)
+		for i, p := range pages[:n] {
+			want[p] = true
+			list[i] = strconv.Itoa(p)
+		}
+		prompt := "Transcribe only these pages of this PDF, counted from 1 in file order: " + strings.Join(list, ", ") + "."
+		out, truncated, err := s.nativeTurn(ctx, meta, src, prompt)
+		if err != nil {
+			return nil, err
+		}
+		if truncated {
+			if n > 1 {
+				batch = (n + 1) / 2
+				continue // same pages, smaller batch
+			}
+			return nil, fmt.Errorf("%w: page %d is too long to transcribe", ErrNotExtracted, pages[0])
+		}
+		for _, p := range out.Pages {
+			if want[p.Page] {
+				got[p.Page] = cleanText(p.Text)
+			}
+		}
+		pages = pages[n:]
+	}
+	return got, nil
+}
+
+// readNative asks Claude to transcribe a whole PDF whose page count is unknown
+// (the parser could not read it). The result has one entry per page, page 1
+// first; pages the model skipped are empty strings.
+func (s *Service) readNative(ctx context.Context, meta llm.CallMeta, src nativeSource) ([]string, error) {
+	if err := s.requireModel(); err != nil {
+		return nil, err
 	}
 	got := map[int]string{}
 	last := 0
 	batch := nativeBatchPages
 	start := 1
-	limit := MaxPDFPages
-	if knownPages > 0 && knownPages < limit {
-		limit = knownPages
-	}
-	for start <= limit {
-		end := start + batch - 1
-		if end > limit {
-			end = limit
-		}
-		out, truncated, err := s.nativeTurn(ctx, meta, src, start, end)
+	for start <= MaxPDFPages {
+		end := min(start+batch-1, MaxPDFPages)
+		prompt := fmt.Sprintf("Transcribe pages %d to %d of this PDF. If the document has fewer pages, return only the pages that exist.", start, end)
+		out, truncated, err := s.nativeTurn(ctx, meta, src, prompt)
 		if err != nil {
 			return nil, err
 		}
@@ -124,30 +163,22 @@ func (s *Service) readNative(ctx context.Context, meta llm.CallMeta, src nativeS
 				last = p.Page
 			}
 		}
-		if knownPages == 0 && n < end-start+1 {
+		if n < end-start+1 {
 			break // the document ended inside this batch
 		}
 		start = end + 1
 	}
-	total := last
-	if knownPages > 0 {
-		total = knownPages
-	}
-	if total > MaxPDFPages {
-		total = MaxPDFPages
-	}
-	pages := make([]string, total)
+	pages := make([]string, last)
 	for i := range pages {
 		pages[i] = got[i+1]
 	}
 	return pages, nil
 }
 
-// nativeTurn runs one transcription call for pages start..end. truncated is
-// true when the reply hit the token limit before the JSON closed.
-func (s *Service) nativeTurn(ctx context.Context, meta llm.CallMeta, src nativeSource, start, end int) (nativeOutput, bool, error) {
+// nativeTurn runs one transcription call. truncated is true when the reply hit
+// the token limit before the JSON closed.
+func (s *Service) nativeTurn(ctx context.Context, meta llm.CallMeta, src nativeSource, prompt string) (nativeOutput, bool, error) {
 	var out nativeOutput
-	prompt := fmt.Sprintf("Transcribe pages %d to %d of this PDF. If the document has fewer pages, return only the pages that exist.", start, end)
 	resp, err := s.LLM.Turn(ctx, llm.TurnRequest{
 		Meta:      meta,
 		Role:      llm.RoleExtract,

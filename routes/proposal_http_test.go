@@ -173,12 +173,12 @@ func TestProposalEndpointsOverHTTP(t *testing.T) {
 		t.Errorf("approve twice: %d", code)
 	}
 
-	if code, _ := p.do("POST", "/api/v1/proposals/"+denyID+"/deny", "reviewer", `{"reason":""}`); code != 400 {
-		t.Errorf("deny without reason: %d", code)
-	}
-	code, body = p.do("POST", "/api/v1/proposals/"+denyID+"/deny", "reviewer", `{"reason":"Not this person"}`)
+	code, body = p.do("POST", "/api/v1/proposals/"+denyID+"/deny", "reviewer", ``)
 	if code != 200 || dig(jsonOf(t, body), "data", "status") != proposals.StatusDenied {
 		t.Errorf("deny: %d %s", code, body)
+	}
+	if code, _ := p.do("GET", "/api/v1/proposals/"+denyID, "reviewer", ""); code != http.StatusNotFound {
+		t.Errorf("a denied proposal is gone: %d", code)
 	}
 	if code, _ := p.do("GET", "/api/v1/proposals/"+uuid.NewString(), "reviewer", ""); code != http.StatusNotFound {
 		t.Errorf("unknown id: %d", code)

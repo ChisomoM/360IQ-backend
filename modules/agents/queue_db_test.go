@@ -176,6 +176,7 @@ func TestQReaper(t *testing.T) {
 	old := time.Now().Add(-time.Hour)
 	stuck := qInsertRun(t, db, actor, RunRunning, 1, old)
 	tooMany := qInsertRun(t, db, actor, RunRunning, 3, old)
+	db.Model(&models.AgentRun{}).Where("id = ?", tooMany.ID).UpdateColumn("crashes", 2)
 	fresh := qInsertRun(t, db, actor, RunRunning, 1, time.Now())
 	orphan := qInsertRun(t, db, actor, RunQueued, 0, old)
 	newQueued := qInsertRun(t, db, actor, RunQueued, 0, time.Now())

@@ -116,7 +116,7 @@ func TestRExecuteSimpleSuccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := v.run(t, id)
-	if r.Status != string(RunSucceeded) || r.StopReason != rStopDone || r.Model != "claude-sonnet-5-5" || r.Attempt != 1 || r.FinishedAt == nil || r.StartedAt == nil {
+	if r.Status != string(RunSucceeded) || r.StopReason != StopDone || r.Model != "claude-sonnet-5-5" || r.Attempt != 1 || r.FinishedAt == nil || r.StartedAt == nil {
 		t.Fatalf("run: %+v", r)
 	}
 	reqs := fake.Requests()
@@ -211,7 +211,7 @@ func TestRExecuteBudgetStopReduced(t *testing.T) {
 	if err := e.Execute(context.Background(), v.db, v.tenant, id); err != nil {
 		t.Fatal(err)
 	}
-	if r := v.run(t, id); r.Status != string(RunReduced) || r.StopReason != rStopTurns {
+	if r := v.run(t, id); r.Status != string(RunReduced) || r.StopReason != StopBudgetTurns {
 		t.Fatalf("want REDUCED budget_turns, got %s %s", r.Status, r.StopReason)
 	}
 
@@ -223,7 +223,7 @@ func TestRExecuteBudgetStopReduced(t *testing.T) {
 	if err := e2.Execute(context.Background(), v2.db, v2.tenant, id2); err != nil {
 		t.Fatal(err)
 	}
-	if r := v2.run(t, id2); r.Status != string(RunFailed) || r.StopReason != rStopTurns || r.ErrorKind != rErrKindBudget {
+	if r := v2.run(t, id2); r.Status != string(RunFailed) || r.StopReason != StopBudgetTurns || r.ErrorKind != rErrKindBudget {
 		t.Fatalf("want FAILED budget_turns, got %s %s %s", r.Status, r.StopReason, r.ErrorKind)
 	}
 }
@@ -290,7 +290,7 @@ func TestRExecuteCancelled(t *testing.T) {
 	if err := e.Execute(context.Background(), v.db, v.tenant, id); err != nil {
 		t.Fatal(err)
 	}
-	if r := v.run(t, id); r.Status != string(RunCancelled) || r.StopReason != rStopCancelled {
+	if r := v.run(t, id); r.Status != string(RunCancelled) || r.StopReason != StopCancelled {
 		t.Fatalf("want CANCELLED, got %s %s", r.Status, r.StopReason)
 	}
 	if len(fake.Requests()) != 1 {

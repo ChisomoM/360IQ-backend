@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"regexp"
-	"strings"
+
+	"backend/services"
 
 	"github.com/minio/minio-go/v7"
 )
@@ -38,9 +38,9 @@ func (m *MinioReader) Read(ctx context.Context, tenantID, filePath string) ([]by
 	if m == nil || m.Client == nil {
 		return nil, errors.New("docknow: storage client not initialised")
 	}
-	bucket, err := bucketName(tenantID)
+	bucket, err := services.SanitizeBucketName(tenantID)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("docknow: %w", err)
 	}
 	obj, err := m.Client.GetObject(ctx, bucket, filePath, minio.GetObjectOptions{})
 	if err != nil {
@@ -59,25 +59,4 @@ func (m *MinioReader) Read(ctx context.Context, tenantID, filePath string) ([]by
 		return nil, ErrTooLarge
 	}
 	return data, nil
-}
-
-var (
-	bucketBadChars = regexp.MustCompile(`[^a-z0-9.-]`)
-	bucketIPLike   = regexp.MustCompile(`^\d+\.\d+\.\d+\.\d+$`)
-)
-
-// bucketName mirrors services.sanitizeBucketName (unexported there). Keep the
-// two in step.
-func bucketName(tenantID string) (string, error) {
-	b := strings.ToLower(strings.TrimSpace(tenantID))
-	b = strings.ReplaceAll(b, "_", "-")
-	b = bucketBadChars.ReplaceAllString(b, "")
-	b = strings.Trim(b, ".-")
-	if len(b) < 3 || len(b) > 63 {
-		return "", fmt.Errorf("docknow: bucket name %q invalid length", b)
-	}
-	if bucketIPLike.MatchString(b) {
-		return "", fmt.Errorf("docknow: bucket name %q cannot be an IP address", b)
-	}
-	return b, nil
 }

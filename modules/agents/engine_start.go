@@ -159,30 +159,51 @@ func qMergeBudget(def Budget, o *Budget) (Budget, error) {
 	return b, nil
 }
 
+// ErrCancelForbidden is returned when someone other than the starter or an
+// admin tries to cancel a run.
+var ErrCancelForbidden = errors.New("only the person who started the run or an admin may cancel it")
+
+// qMayCancel: the person who started the run, or an admin of the tenant.
+func qMayCancel(actor profiles.Actor, startedBy uuid.UUID) bool {
+	if actor.UserID == startedBy {
+		return true
+	}
+	u := actor.User
+	if u == nil || u.ID != actor.UserID || u.TenantID != actor.TenantID || !u.IsActive {
+		return false
+	}
+	return u.RoleSlug == "admin" || u.RoleSlug == "super_admin"
+}
+
 // Cancel asks a run to stop. It sets CancelledBy; a QUEUED or WAITING run goes
 // straight to CANCELLED (nothing is executing it), and a RUNNING run is
 // finished as CANCELLED by Execute at its next check. The run must belong to
 // the actor's tenant (ErrRunNotFound otherwise); a finished run returns
-// ErrRunTerminal. Who may cancel is the caller's decision.
+// ErrRunTerminal. Only the starter or an admin may cancel
+// (ErrCancelForbidden); an admin is recognised from actor.User.
 func (e *Engine) Cancel(ctx context.Context, db *gorm.DB, actor profiles.Actor, runID uuid.UUID) error {
 	if actor.TenantID == "" || actor.UserID == uuid.Nil {
 		return ErrRunNotFound
 	}
 	now := e.qNow()
 	sess := db.Session(&gorm.Session{NewDB: true}).WithContext(ctx)
-	return sess.Transaction(func(tx *gorm.DB) error {
+	finished := false
+	err := sess.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SELECT set_config('app.tenant_id', ?, true)", actor.TenantID).Error; err != nil {
 			return err
 		}
 		var run models.AgentRun
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id", "status").
+			Select("id", "status", "started_by").
 			Where("id = ? AND tenant_id = ?", runID, actor.TenantID).Take(&run).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrRunNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if !qMayCancel(actor, run.StartedBy) {
+			return ErrCancelForbidden
 		}
 		status := RunStatus(run.Status)
 		if status.Terminal() {
@@ -191,9 +212,14 @@ func (e *Engine) Cancel(ctx context.Context, db *gorm.DB, actor profiles.Actor, 
 		upd := map[string]any{"cancelled_by": actor.UserID, "updated_at": now}
 		if status == RunQueued || status == RunWaiting {
 			upd["status"] = string(RunCancelled)
-			upd["stop_reason"] = "cancelled"
+			upd["stop_reason"] = StopCancelled
 			upd["finished_at"] = now
+			finished = true
 		}
 		return tx.Model(&models.AgentRun{}).Where("id = ?", run.ID).Updates(upd).Error
 	})
+	if err == nil && finished {
+		e.rNotifyFinish(ctx, db, actor.TenantID, runID, RunCancelled)
+	}
+	return err
 }

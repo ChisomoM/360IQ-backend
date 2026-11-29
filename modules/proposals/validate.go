@@ -23,9 +23,6 @@ const (
 	maxQuoteRunes   = 2000
 	maxFingerprint  = 512
 
-	// DefaultDeniedRetention is used when Service.DeniedRetention is zero.
-	DefaultDeniedRetention = 90 * 24 * time.Hour
-
 	// staleAfter is the age after which a dated source counts as old for the
 	// confidence warnings.
 	staleAfter = 2 * 365 * 24 * time.Hour

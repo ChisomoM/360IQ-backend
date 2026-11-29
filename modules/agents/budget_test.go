@@ -10,8 +10,8 @@ func TestRBudgetTurn(t *testing.T) {
 	if r := rCheckTurn(b, Spent{Turns: 1}); r != "" {
 		t.Fatalf("turn 2 of 2 should pass, got %q", r)
 	}
-	if r := rCheckTurn(b, Spent{Turns: 2}); r != rStopTurns {
-		t.Fatalf("want %q, got %q", rStopTurns, r)
+	if r := rCheckTurn(b, Spent{Turns: 2}); r != StopBudgetTurns {
+		t.Fatalf("want %q, got %q", StopBudgetTurns, r)
 	}
 }
 
@@ -22,9 +22,9 @@ func TestRBudgetRunLimits(t *testing.T) {
 		want string
 	}{
 		{Spent{}, ""},
-		{Spent{Tokens: 100}, rStopTokens},
-		{Spent{CostMicroUSD: 50}, rStopCost},
-		{Spent{WallMillis: 1000}, rStopWall},
+		{Spent{Tokens: 100}, StopBudgetTokens},
+		{Spent{CostMicroUSD: 50}, StopBudgetCost},
+		{Spent{WallMillis: 1000}, StopBudgetWall},
 	}
 	for _, c := range cases {
 		if got := rCheckTurn(b, c.s); got != c.want {
@@ -41,8 +41,8 @@ func TestRBudgetToolCalls(t *testing.T) {
 	if r := rCheckTool(b, Spent{ToolCalls: 2}); r != "" {
 		t.Fatalf("want pass, got %q", r)
 	}
-	if r := rCheckTool(b, Spent{ToolCalls: 3}); r != rStopToolCalls {
-		t.Fatalf("want %q, got %q", rStopToolCalls, r)
+	if r := rCheckTool(b, Spent{ToolCalls: 3}); r != StopBudgetToolCalls {
+		t.Fatalf("want %q, got %q", StopBudgetToolCalls, r)
 	}
 	// zero means no limit
 	if r := rCheckTool(Budget{MaxTurns: 1, MaxWall: time.Minute}, Spent{ToolCalls: 1000}); r != "" {
@@ -51,10 +51,10 @@ func TestRBudgetToolCalls(t *testing.T) {
 }
 
 func TestRBudgetDefaultsForRequiredFields(t *testing.T) {
-	if r := rCheckTurn(Budget{}, Spent{Turns: rDefaultMaxTurns}); r != rStopTurns {
+	if r := rCheckTurn(Budget{}, Spent{Turns: rDefaultMaxTurns}); r != StopBudgetTurns {
 		t.Fatalf("zero MaxTurns should use the default, got %q", r)
 	}
-	if r := rCheckTurn(Budget{}, Spent{WallMillis: rDefaultMaxWall.Milliseconds()}); r != rStopWall {
+	if r := rCheckTurn(Budget{}, Spent{WallMillis: rDefaultMaxWall.Milliseconds()}); r != StopBudgetWall {
 		t.Fatalf("zero MaxWall should use the default, got %q", r)
 	}
 }
@@ -82,7 +82,7 @@ func TestRBackoff(t *testing.T) {
 	if d := rBackoff(50); d != 15*time.Minute {
 		t.Fatalf("cap: %v", d)
 	}
-	if !rIsBudgetStop(rStopCost) || rIsBudgetStop(rStopRefusal) {
+	if !rIsBudgetStop(StopBudgetCost) || rIsBudgetStop(StopRefusal) {
 		t.Fatal("rIsBudgetStop")
 	}
 }

@@ -33,6 +33,9 @@ type AgentRun struct {
 	HeartbeatAt *time.Time `json:"heartbeat_at" gorm:"index"`
 	// NextAttemptAt is set with WAITING: the earliest time the run may resume.
 	NextAttemptAt *time.Time `json:"next_attempt_at"`
+	// Crashes counts the times the run was found stuck (its worker died or hung).
+	// It is separate from Attempt, which also grows on every resume after a wait.
+	Crashes int `json:"crashes" gorm:"not null;default:0"`
 }
 
 // AgentStep is one persisted step of a run: a model turn or a tool call. Steps

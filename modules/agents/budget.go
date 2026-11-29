@@ -2,21 +2,28 @@ package agents
 
 import "time"
 
-// Stop reasons stored in models.AgentRun.StopReason.
+// Stop reasons stored in models.AgentRun.StopReason. A run stopped by the model
+// itself may also hold the model's stop reason, e.g. "max_tokens".
 const (
-	rStopDone          = "done"
-	rStopTurns         = "budget_turns"
-	rStopToolCalls     = "budget_tool_calls"
-	rStopTokens        = "budget_tokens"
-	rStopCost          = "budget_cost"
-	rStopWall          = "budget_wall"
-	rStopCancelled     = "cancelled"
-	rStopUnknownAgent  = "unknown_agent"
-	rStopForbidden     = "forbidden"
-	rStopRefusal       = "refusal"
-	rStopNotConfigured = "not_configured"
-	rStopError         = "error"
+	StopDone                = "done"
+	StopBudgetTurns         = "budget_turns"
+	StopBudgetToolCalls     = "budget_tool_calls"
+	StopBudgetTokens        = "budget_tokens"
+	StopBudgetCost          = "budget_cost"
+	StopBudgetWall          = "budget_wall"
+	StopCancelled           = "cancelled"
+	StopUnknownAgent        = "unknown_agent"
+	StopForbidden           = "forbidden"
+	StopRefusal             = "refusal"
+	StopNotConfigured       = "not_configured"
+	StopError               = "error"
+	StopStuck               = "stuck"                // the worker died or hung too many times
+	StopProviderUnavailable = "provider_unavailable" // waited out too many provider failures
 )
+
+// rMaxWaitAttempts is how many times a run may resume after a provider failure
+// before it gives up. With the 15 minute backoff ceiling that is about a day.
+const rMaxWaitAttempts = 100
 
 // Defaults applied when a stored budget leaves a required field at zero.
 const (
@@ -42,7 +49,7 @@ func rEffectiveBudget(b Budget) Budget {
 // rIsBudgetStop reports whether a stop reason is a budget stop.
 func rIsBudgetStop(reason string) bool {
 	switch reason {
-	case rStopTurns, rStopToolCalls, rStopTokens, rStopCost, rStopWall:
+	case StopBudgetTurns, StopBudgetToolCalls, StopBudgetTokens, StopBudgetCost, StopBudgetWall:
 		return true
 	}
 	return false
@@ -54,11 +61,11 @@ func rCheckRun(b Budget, s Spent) string {
 	b = rEffectiveBudget(b)
 	switch {
 	case b.MaxTokens > 0 && s.Tokens >= b.MaxTokens:
-		return rStopTokens
+		return StopBudgetTokens
 	case b.MaxCostMicroUSD > 0 && s.CostMicroUSD >= b.MaxCostMicroUSD:
-		return rStopCost
+		return StopBudgetCost
 	case s.WallMillis >= b.MaxWall.Milliseconds():
-		return rStopWall
+		return StopBudgetWall
 	}
 	return ""
 }
@@ -69,7 +76,7 @@ func rCheckTurn(b Budget, s Spent) string {
 		return r
 	}
 	if s.Turns >= rEffectiveBudget(b).MaxTurns {
-		return rStopTurns
+		return StopBudgetTurns
 	}
 	return ""
 }
@@ -80,7 +87,7 @@ func rCheckTool(b Budget, s Spent) string {
 		return r
 	}
 	if b.MaxToolCalls > 0 && s.ToolCalls >= b.MaxToolCalls {
-		return rStopToolCalls
+		return StopBudgetToolCalls
 	}
 	return ""
 }

@@ -4,7 +4,10 @@ import (
 	config "backend/pkg"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/url"
 	"path/filepath"
@@ -38,6 +41,25 @@ func NewUploadService(minioClient *minio.Client, minioPublicClient *minio.Client
 		minioPublicClient: minioPublicClient,
 		cfg:               cfg,
 	}
+}
+
+// SanitizeBucketName is the bucket name used for a tenant's files; other
+// packages that read stored files use it so the names always match.
+func SanitizeBucketName(bucket string) (string, error) { return sanitizeBucketName(bucket) }
+
+// HashFile returns the SHA-256 (hex) of an uploaded file and rewinds it.
+func HashFile(file io.ReadSeeker) (string, error) {
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind file: %w", err)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, file); err != nil {
+		return "", fmt.Errorf("hash file: %w", err)
+	}
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return "", fmt.Errorf("rewind file: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 // sanitizeBucketName makes a best-effort to produce a DNS-compliant S3/MinIO bucket name.

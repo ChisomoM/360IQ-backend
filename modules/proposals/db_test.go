@@ -74,9 +74,8 @@ func newEnv(t *testing.T) *env {
 	e := &env{db: db, hook: &fakeHook{}, now: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)}
 	e.svc = &proposals.Service{
 		Sources:         []proposals.SourceText{proposals.SourcesByKind{proposals.EvidenceWeb: proposals.StepSource{}}},
-		Now:             func() time.Time { return e.now },
-		DeniedRetention: 30 * 24 * time.Hour,
-		HasPermission: func(_ *gorm.DB, uid uuid.UUID, code string) (bool, error) {
+		Now:     func() time.Time { return e.now },
+		HasPermission:func(_ *gorm.DB, uid uuid.UUID, code string) (bool, error) {
 			return uid == reviewer && code == "test.review", nil
 		},
 	}
@@ -234,7 +233,7 @@ func TestApproveEditAndAudit(t *testing.T) {
 	}
 }
 
-func TestDenySuppressesAndPurge(t *testing.T) {
+func TestDenyDeletesAndAllowsAgain(t *testing.T) {
 	e := newEnv(t)
 	ctx := context.Background()
 	stepID := e.step(t, tenant, page)
@@ -242,47 +241,50 @@ func TestDenySuppressesAndPurge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.svc.Deny(e.db, e.reviewer, p.ID, "  "); !errors.Is(err, proposals.ErrReasonEmpty) {
-		t.Errorf("deny without reason: %v", err)
-	}
-	if _, err := e.svc.Deny(e.db, e.reader, p.ID, "wrong person"); !errors.Is(err, proposals.ErrForbidden) {
+	if _, err := e.svc.Deny(e.db, e.reader, p.ID, ""); !errors.Is(err, proposals.ErrForbidden) {
 		t.Errorf("deny without permission: %v", err)
 	}
-	d, err := e.svc.Deny(e.db, e.reviewer, p.ID, "wrong person")
+	d, err := e.svc.Deny(e.db, e.reviewer, p.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Status != proposals.StatusDenied || d.ExpiresAt == nil || !d.ExpiresAt.Equal(e.now.Add(30*24*time.Hour)) {
+	if d.Status != proposals.StatusDenied || d.DecidedBy == nil {
 		t.Errorf("deny fields: %+v", d)
 	}
-	if _, err := e.svc.Create(ctx, e.db, tenant, e.proposal(&stepID, "fp-d", "Chipo Banda")); !errors.Is(err, proposals.ErrSuppressed) {
-		t.Errorf("denied fingerprint: %v", err)
+	var n int64
+	e.db.Unscoped().Model(&models.Proposal{}).Where("id = ?", p.ID).Count(&n)
+	if n != 0 {
+		t.Errorf("the denied row is deleted for good: %d", n)
 	}
-	// another tenant is not suppressed by this tenant's denial (its own step is needed for the quote)
-	if _, err := e.svc.Create(ctx, e.db, "tenant-two", e.proposal(nil, "fp-d", "")); err != nil {
-		t.Errorf("other tenant: %v", err)
+	if _, err := e.svc.Create(ctx, e.db, tenant, e.proposal(&stepID, "fp-d", "Chipo Banda")); err != nil {
+		t.Errorf("a denied claim may be proposed again: %v", err)
 	}
+}
 
-	if n, err := e.svc.Purge(ctx, e.db); err != nil || n != 0 {
-		t.Errorf("purge before retention: %d %v", n, err)
+func TestApprovedRepeatIsIgnored(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	p, err := e.svc.Create(ctx, e.db, tenant, e.proposal(nil, "fp-r", ""))
+	if err != nil {
+		t.Fatal(err)
 	}
-	e.now = e.now.Add(31 * 24 * time.Hour)
-	if n, err := e.svc.Purge(ctx, e.db); err != nil || n != 1 {
-		t.Fatalf("purge: %d %v", n, err)
+	if _, err := e.svc.Approve(e.db, e.reviewer, p.ID, json.RawMessage(`{"name":"Chipo Banda","role":"Finance Director"}`), ""); err != nil {
+		t.Fatal(err)
 	}
-	var row models.Proposal
-	e.db.First(&row, "id = ?", p.ID)
-	if row.Content != "null" || row.Summary != "" || row.Fingerprint != "fp-d" || row.Status != proposals.StatusDenied || row.PurgedAt == nil || row.SubjectID == nil {
-		t.Errorf("purged row: %+v", row)
+	// the same as proposed, and the same as approved after the edit
+	if _, err := e.svc.Create(ctx, e.db, tenant, e.proposal(nil, "fp-r", "")); !errors.Is(err, proposals.ErrSuppressed) {
+		t.Errorf("repeat of the proposed content: %v", err)
 	}
-	if strings.Contains(row.Evidence, "Chipo") || !strings.Contains(row.Evidence, "example.com/team") {
-		t.Errorf("purged evidence: %s", row.Evidence)
+	edited := e.proposal(nil, "fp-r", "")
+	edited.Content = json.RawMessage(`{"role":"Finance Director","name":"Chipo Banda"}`)
+	if _, err := e.svc.Create(ctx, e.db, tenant, edited); !errors.Is(err, proposals.ErrSuppressed) {
+		t.Errorf("repeat of the approved content: %v", err)
 	}
-	if _, err := e.svc.Create(ctx, e.db, tenant, e.proposal(nil, "fp-d", "")); !errors.Is(err, proposals.ErrSuppressed) {
-		t.Errorf("still suppressed after purge: %v", err)
-	}
-	if n, _ := e.svc.Purge(ctx, e.db); n != 0 {
-		t.Errorf("purge is idempotent: %d", n)
+	// new details are a new proposal
+	changed := e.proposal(nil, "fp-r", "")
+	changed.Content = json.RawMessage(`{"name":"Chipo Banda","role":"CEO"}`)
+	if _, err := e.svc.Create(ctx, e.db, tenant, changed); err != nil {
+		t.Errorf("changed content: %v", err)
 	}
 }
 

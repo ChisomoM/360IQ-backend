@@ -30,13 +30,6 @@ func (s *Service) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *Service) retention() time.Duration {
-	if s.DeniedRetention > 0 {
-		return s.DeniedRetention
-	}
-	return DefaultDeniedRetention
-}
-
 // advisoryNamespace keeps the proposal locks apart from other advisory locks.
 const advisoryNamespace = 7341
 
@@ -150,13 +143,17 @@ func (s *Service) create(ctx context.Context, db *gorm.DB, tenantID string, in N
 		if err := lockFingerprint(tx, tenantID, typ, fp); err != nil {
 			return err
 		}
-		var denied int64
-		if err := tx.Model(&models.Proposal{}).
-			Where("tenant_id = ? AND type = ? AND fingerprint = ? AND status = ?", tenantID, typ, fp, StatusDenied).
-			Count(&denied).Error; err != nil {
+		// An exact repeat of an approved claim (same subject, same content as
+		// proposed or as approved) is never put up for review again.
+		content := compactJSON(in.Content)
+		var approved int64
+		if err := onSubject(tx.Model(&models.Proposal{}), strings.TrimSpace(in.SubjectKind), in.SubjectID).
+			Where("tenant_id = ? AND type = ? AND fingerprint = ? AND status = ?", tenantID, typ, fp, StatusApproved).
+			Where("(content = CAST(? AS jsonb) OR edited = CAST(? AS jsonb))", content, content).
+			Count(&approved).Error; err != nil {
 			return err
 		}
-		if denied > 0 {
+		if approved > 0 {
 			return ErrSuppressed
 		}
 
@@ -246,6 +243,15 @@ func (s *Service) reviewHook(db *gorm.DB, actor profiles.Actor, p *models.Propos
 	}
 	if !ok {
 		return nil, ErrForbidden
+	}
+	// A proposal built on a document the actor cannot open is reported as
+	// missing, so neither its quotes nor the document's existence leak.
+	visible, err := canOpenDocuments(db, actor, p)
+	if err != nil {
+		return nil, err
+	}
+	if !visible {
+		return nil, ErrNotFound
 	}
 	return hook, nil
 }
@@ -348,9 +354,6 @@ func (s *Service) approve(db *gorm.DB, actor profiles.Actor, id uuid.UUID, edite
 
 func (s *Service) deny(db *gorm.DB, actor profiles.Actor, id uuid.UUID, reason string) (*models.Proposal, error) {
 	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		return nil, ErrReasonEmpty
-	}
 	if err := checkReason(reason); err != nil {
 		return nil, err
 	}
@@ -368,19 +371,20 @@ func (s *Service) deny(db *gorm.DB, actor profiles.Actor, id uuid.UUID, reason s
 		}
 		now := s.now()
 		uid := actor.UserID
-		expires := now.Add(s.retention())
-		p.Status, p.DecidedBy, p.DecidedAt, p.Reason, p.ExpiresAt, p.UpdatedAt = StatusDenied, &uid, &now, reason, &expires, now
-		if err := tx.Model(&models.Proposal{}).Where("tenant_id = ? AND id = ?", actor.TenantID, p.ID).
-			Select("status", "decided_by", "decided_at", "reason", "expires_at", "updated_at").
-			Updates(p).Error; err != nil {
-			return err
+		p.Status, p.DecidedBy, p.DecidedAt, p.Reason, p.UpdatedAt = StatusDenied, &uid, &now, reason, now
+		// A denied proposal is deleted for good, with any open duplicate of it.
+		// Later research may propose the claim again.
+		others := tx.Unscoped().Where("tenant_id = ? AND type = ? AND fingerprint = ? AND status = ? AND id <> ?",
+			p.TenantID, p.Type, p.Fingerprint, StatusProposed, p.ID)
+		res := onSubject(others, p.SubjectKind, p.SubjectID).Delete(&models.Proposal{})
+		if res.Error != nil {
+			return res.Error
 		}
-		n, err := s.supersede(tx, p, now)
-		if err != nil {
+		if err := tx.Unscoped().Where("tenant_id = ? AND id = ?", actor.TenantID, p.ID).Delete(&models.Proposal{}).Error; err != nil {
 			return err
 		}
 		out = p
-		return audit(tx, actor, "PROPOSAL_DENY", p, map[string]interface{}{"edited": hasEdit(p), "superseded": n})
+		return audit(tx, actor, "PROPOSAL_DENY", p, map[string]interface{}{"edited": hasEdit(p), "duplicates_deleted": res.RowsAffected})
 	})
 	if err != nil {
 		return nil, err
@@ -388,23 +392,25 @@ func (s *Service) deny(db *gorm.DB, actor profiles.Actor, id uuid.UUID, reason s
 	return out, nil
 }
 
-// supersede rule: when a proposal is decided (approved or denied), every other
-// PROPOSED proposal in the tenant with the same type, the same subject (kind
-// and id, or no subject) and the same fingerprint becomes SUPERSEDED. The
-// decision answers the same claim, so those rows must not stay in the inbox.
-// Create normally merges such duplicates into one row, so this only catches
-// rows written outside Create or before the merge rule existed. Proposals for
-// the same subject with a different fingerprint are a different claim and are
-// left alone.
+// onSubject narrows a query to one subject (kind and id), or to no subject.
+func onSubject(q *gorm.DB, kind string, id *uuid.UUID) *gorm.DB {
+	if id != nil {
+		return q.Where("subject_kind = ? AND subject_id = ?", kind, *id)
+	}
+	return q.Where("subject_id IS NULL")
+}
+
+// supersede rule: when a proposal is approved, every other PROPOSED proposal in
+// the tenant with the same type, the same subject (kind and id, or no subject)
+// and the same fingerprint becomes SUPERSEDED. The decision answers the same
+// claim, so those rows must not stay in the inbox. Create normally merges such
+// duplicates into one row, so this only catches rows written outside Create or
+// before the merge rule existed. Proposals for the same subject with a
+// different fingerprint are a different claim and are left alone.
 func (s *Service) supersede(tx *gorm.DB, p *models.Proposal, now time.Time) (int64, error) {
 	q := tx.Model(&models.Proposal{}).
 		Where("tenant_id = ? AND type = ? AND fingerprint = ? AND status = ? AND id <> ?", p.TenantID, p.Type, p.Fingerprint, StatusProposed, p.ID)
-	if p.SubjectID != nil {
-		q = q.Where("subject_kind = ? AND subject_id = ?", p.SubjectKind, *p.SubjectID)
-	} else {
-		q = q.Where("subject_id IS NULL")
-	}
-	res := q.Updates(map[string]interface{}{"status": StatusSuperseded, "updated_at": now})
+	res := onSubject(q, p.SubjectKind, p.SubjectID).Updates(map[string]interface{}{"status": StatusSuperseded, "updated_at": now})
 	return res.RowsAffected, res.Error
 }
 
@@ -477,6 +483,7 @@ func (s *Service) list(db *gorm.DB, actor profiles.Actor, f ListFilter) ([]model
 		return []models.Proposal{}, 0, nil
 	}
 	q := clean(db).Model(&models.Proposal{}).Where("tenant_id = ? AND type IN ?", actor.TenantID, types)
+	q = withDocumentAccess(db, q, actor)
 	if f.Status != "" {
 		q = q.Where("status = ?", f.Status)
 	}
@@ -535,49 +542,6 @@ func (s *Service) get(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.
 		return nil, err
 	}
 	return &p, nil
-}
-
-const purgeBatch = 200
-
-// Purge clears the content of DENIED proposals whose retention (ExpiresAt) has
-// passed, in every tenant: Content and Edited become JSON null, evidence
-// quotes are removed, Summary and ConfidenceReason are emptied, and PurgedAt is
-// set. Fingerprint, Type, Feature, Subject, Status, the reviewer's Reason,
-// Evidence sources (URL, document, page) and all dates are kept, so the denied
-// claim stays suppressed. It returns how many proposals were purged. Run it
-// from a periodic job.
-func (s *Service) Purge(ctx context.Context, db *gorm.DB) (int, error) {
-	now := s.now()
-	total := 0
-	for {
-		var batch []models.Proposal
-		if err := clean(db).WithContext(ctx).
-			Where("status = ? AND purged_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?", StatusDenied, now).
-			Order("expires_at").Limit(purgeBatch).Find(&batch).Error; err != nil {
-			return total, err
-		}
-		for _, p := range batch {
-			evidence := decodeEvidence(p.Evidence)
-			for i := range evidence {
-				evidence[i].Quote = ""
-			}
-			if evidence == nil {
-				evidence = []Evidence{}
-			}
-			if err := clean(db).WithContext(ctx).Model(&models.Proposal{}).
-				Where("tenant_id = ? AND id = ? AND purged_at IS NULL", p.TenantID, p.ID).
-				Updates(map[string]interface{}{
-					"content": "null", "edited": "null", "summary": "", "confidence_reason": "",
-					"evidence": marshal(evidence), "purged_at": now,
-				}).Error; err != nil {
-				return total, err
-			}
-			total++
-		}
-		if len(batch) < purgeBatch {
-			return total, nil
-		}
-	}
 }
 
 // CheckPermission is a ready HasPermission implementation on the existing

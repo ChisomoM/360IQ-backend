@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"backend/models"
 	"backend/modules/profiles"
 
 	"github.com/google/uuid"
@@ -124,6 +125,30 @@ func TestQStartUnknownAgentAndNoQueue(t *testing.T) {
 	}
 	if err := e.StartWorkers(context.Background()); !errors.Is(err, errQNoQueue) {
 		t.Fatalf("StartWorkers without a queue: got %v", err)
+	}
+}
+
+func TestQMayCancel(t *testing.T) {
+	starter := qTestActor()
+	if !qMayCancel(starter, starter.UserID) {
+		t.Error("the starter may cancel")
+	}
+	other := qTestActor()
+	other.TenantID = starter.TenantID
+	if qMayCancel(other, starter.UserID) {
+		t.Error("another user without a loaded record may not cancel")
+	}
+	for role, want := range map[string]bool{"user": false, "admin": true, "super_admin": true} {
+		u := &models.User{RoleSlug: role, IsActive: true}
+		u.ID, u.TenantID = other.UserID, other.TenantID
+		other.User = u
+		if got := qMayCancel(other, starter.UserID); got != want {
+			t.Errorf("role %s: got %v, want %v", role, got, want)
+		}
+	}
+	other.User.TenantID = "another-tenant"
+	if qMayCancel(other, starter.UserID) {
+		t.Error("an admin of another tenant may not cancel")
 	}
 }
 

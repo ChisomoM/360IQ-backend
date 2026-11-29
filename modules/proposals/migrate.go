@@ -18,10 +18,8 @@ func Migrate(db *gorm.DB) error {
 	for _, stmt := range []string{
 		// the review inbox: open proposals for a subject
 		`CREATE INDEX IF NOT EXISTS ix_proposals_inbox ON proposals (tenant_id, status, subject_kind, subject_id)`,
-		// duplicate merge and denied-claim suppression
+		// duplicate merge and ignoring repeats of approved claims
 		`CREATE INDEX IF NOT EXISTS ix_proposals_fingerprint ON proposals (tenant_id, fingerprint)`,
-		// the purge job
-		`CREATE INDEX IF NOT EXISTS ix_proposals_purge_due ON proposals (expires_at) WHERE status = 'DENIED' AND purged_at IS NULL`,
 	} {
 		if err := db.Exec(stmt).Error; err != nil {
 			return fmt.Errorf("proposals index: %w", err)

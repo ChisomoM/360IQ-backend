@@ -25,8 +25,9 @@ type DocumentPage struct {
 	FileHash   string    `json:"file_hash" gorm:"not null;default:'';index"`
 	Page       int       `json:"page" gorm:"not null"`
 	Text       string    `json:"text" gorm:"column:text;type:text;not null;default:''"`
-	// Method is how the text was read: "pdf_text", "native" (Claude read the
-	// PDF, used for scanned files) or "text" (plain text and office files).
+	// Method is how the page was read: "pdf_text" (typed PDF page), "native"
+	// (Claude read a scanned page or an image), "pending" (scanned and not yet
+	// read), "slides" (PowerPoint) or "text" (plain text and office files).
 	Method    string    `json:"method" gorm:"not null;default:''"`
 	CreatedAt time.Time `json:"created_at"`
 }

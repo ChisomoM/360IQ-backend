@@ -48,8 +48,6 @@ type View struct {
 	DecidedBy        *uuid.UUID      `json:"decided_by"`
 	DecidedAt        *time.Time      `json:"decided_at"`
 	Reason           string          `json:"reason"`
-	ExpiresAt        *time.Time      `json:"expires_at"`
-	PurgedAt         *time.Time      `json:"purged_at"`
 	CreatedAt        time.Time       `json:"created_at"`
 	UpdatedAt        time.Time       `json:"updated_at"`
 }
@@ -77,7 +75,7 @@ func ToView(p models.Proposal) View {
 		SubjectKind: p.SubjectKind, SubjectID: p.SubjectID, Summary: p.Summary, Evidence: evidence,
 		Confidence: p.Confidence, Band: band, ConfidenceReason: p.ConfidenceReason, Warnings: decodeWarnings(p.Warnings),
 		Content: content, Edited: edited, EditedBy: p.EditedBy, EditedAt: p.EditedAt, Model: p.Model,
-		DecidedBy: p.DecidedBy, DecidedAt: p.DecidedAt, Reason: p.Reason, ExpiresAt: p.ExpiresAt, PurgedAt: p.PurgedAt,
+		DecidedBy: p.DecidedBy, DecidedAt: p.DecidedAt, Reason: p.Reason,
 		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
 	}
 }
@@ -114,8 +112,6 @@ func fail(c echo.Context, err error) error {
 		return c.JSON(http.StatusConflict, response.Error(ErrNotPending.Error()))
 	case errors.Is(err, ErrNoHook):
 		return c.JSON(http.StatusConflict, response.Error(ErrNoHook.Error()))
-	case errors.Is(err, ErrReasonEmpty):
-		return c.JSON(http.StatusBadRequest, response.Error(ErrReasonEmpty.Error()))
 	case errors.Is(err, ErrInvalid):
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
 	case errors.Is(err, profiles.ErrInvalid):
@@ -256,7 +252,7 @@ func (h *Handler) Approve(c echo.Context) error {
 	return c.JSON(http.StatusOK, response.Success(ToView(*p)))
 }
 
-// Deny handles POST /proposals/:id/deny with {"reason": "..."} (required).
+// Deny handles POST /proposals/:id/deny, which deletes the proposal.
 func (h *Handler) Deny(c echo.Context) error {
 	actor, db, err := actorFrom(c)
 	if err != nil {

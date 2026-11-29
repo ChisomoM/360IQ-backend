@@ -47,8 +47,9 @@ type QueueConfig struct {
 	// StuckAfter: a RUNNING run with no heartbeat for this long is reaped.
 	// Default 15 minutes.
 	StuckAfter time.Duration
-	// MaxRunAttempts: a reaped run whose Attempt has reached this goes to
-	// FAILED with StopReason "stuck" instead of back to QUEUED. Default 3.
+	// MaxRunAttempts: a run found stuck this many times goes to FAILED with
+	// StopReason "stuck" instead of back to QUEUED. Waiting out a provider
+	// outage does not count. Default 3.
 	MaxRunAttempts int
 	// ReaperInterval is how often the reaper runs. Default 1 minute.
 	ReaperInterval time.Duration

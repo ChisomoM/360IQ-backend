@@ -18,6 +18,16 @@ import (
 type DocumentHandler struct {
 	documentService *services.DocumentService
 	uploadService   *services.UploadService
+
+	// OnFileStored, when set, is called after a document or a new version is
+	// saved (main.go uses it to extract the text in the background).
+	OnFileStored func(tenantID string, documentID uuid.UUID)
+}
+
+func (h *DocumentHandler) fileStored(tenantID string, documentID uuid.UUID) {
+	if h.OnFileStored != nil {
+		h.OnFileStored(tenantID, documentID)
+	}
 }
 
 func NewDocumentHandler(documentService *services.DocumentService, uploadService *services.UploadService) *DocumentHandler {
@@ -68,6 +78,11 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 		folder = fmt.Sprintf("departments/%s", primaryDeptStr)
 	}
 
+	fileHash, err := services.HashFile(file)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to read file"))
+	}
+
 	filePath, err := h.uploadService.UploadFile(file, header, tenantID, folder)
 	if err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(fmt.Sprintf("Failed to upload file: %v", err)))
@@ -86,6 +101,7 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 		FileURL:         fileURL,
 		FileName:        header.Filename,
 		FileSize:        header.Size,
+		FileHash:        fileHash,
 		FileType:        header.Header.Get("Content-Type"),
 		OwnerID:         actorID,
 		CreatedByID:     actorID,
@@ -138,6 +154,7 @@ func (h *DocumentHandler) CreateDocument(c echo.Context) error {
 		}
 	}
 
+	h.fileStored(tenantID, doc.ID)
 	return c.JSON(http.StatusCreated, response.Success(doc))
 }
 
@@ -255,6 +272,11 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 	}
 	defer file.Close()
 
+	fileHash, err := services.HashFile(file)
+	if err != nil {
+		return c.JSON(http.StatusInternalServerError, response.Error("Failed to read file"))
+	}
+
 	// Upload to MinIO
 	// Keep it in the same folder logic if possible or just documents/versions
 	filePath, err := h.uploadService.UploadFile(file, header, tenantID, "documents/versions")
@@ -269,7 +291,7 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 		FileURL:      fileURL,
 		FileName:     header.Filename,
 		FileSize:     header.Size,
-		FileHash:     "", // Todo: implement hashing
+		FileHash:     fileHash,
 		ChangeNotes:  c.FormValue("change_notes"),
 		UploadedByID: actorID,
 	}
@@ -279,6 +301,7 @@ func (h *DocumentHandler) CreateVersion(c echo.Context) error {
 		return c.JSON(http.StatusInternalServerError, response.Error("Failed to create version"))
 	}
 
+	h.fileStored(tenantID, docID)
 	return c.JSON(http.StatusCreated, response.Success(version))
 }
 
