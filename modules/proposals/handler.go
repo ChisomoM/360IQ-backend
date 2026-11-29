@@ -34,6 +34,7 @@ type View struct {
 	RunID            *uuid.UUID      `json:"run_id"`
 	SubjectKind      string          `json:"subject_kind"`
 	SubjectID        *uuid.UUID      `json:"subject_id"`
+	SubjectName      string          `json:"subject_name"` // "" when unknown or the viewer may not see profiles
 	Summary          string          `json:"summary"`
 	Evidence         []Evidence      `json:"evidence"`
 	Confidence       float64         `json:"confidence"`
@@ -186,6 +187,7 @@ func (h *Handler) List(c echo.Context) error {
 	for _, p := range rows {
 		items = append(items, ToView(p))
 	}
+	h.svc.nameSubjects(db, actor, items)
 	return c.JSON(http.StatusOK, response.Success(map[string]interface{}{"items": items, "total": total}))
 }
 
@@ -203,7 +205,14 @@ func (h *Handler) Get(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	return c.JSON(http.StatusOK, response.Success(ToView(*p)))
+	return h.one(c, db, actor, *p)
+}
+
+// one writes a single proposal with its subject name.
+func (h *Handler) one(c echo.Context, db *gorm.DB, actor profiles.Actor, p models.Proposal) error {
+	views := []View{ToView(p)}
+	h.svc.nameSubjects(db, actor, views)
+	return c.JSON(http.StatusOK, response.Success(views[0]))
 }
 
 // SaveEdit handles PUT /proposals/:id with {"edited": {...}}. A null or
@@ -228,7 +237,7 @@ func (h *Handler) SaveEdit(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	return c.JSON(http.StatusOK, response.Success(ToView(*p)))
+	return h.one(c, db, actor, *p)
 }
 
 // Approve handles POST /proposals/:id/approve with optional {"edited", "reason"}.
@@ -249,7 +258,7 @@ func (h *Handler) Approve(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	return c.JSON(http.StatusOK, response.Success(ToView(*p)))
+	return h.one(c, db, actor, *p)
 }
 
 // Deny handles POST /proposals/:id/deny, which deletes the proposal.
@@ -270,5 +279,5 @@ func (h *Handler) Deny(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	return c.JSON(http.StatusOK, response.Success(ToView(*p)))
+	return h.one(c, db, actor, *p)
 }

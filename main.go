@@ -23,6 +23,7 @@ import (
 	"backend/modules/docknow"
 	"backend/modules/profiles"
 	"backend/modules/proposals"
+	"backend/modules/research"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -233,6 +234,19 @@ func main() {
 		HasPermission: proposals.CheckPermission,
 	}
 
+	// ResearchIQ: the company research agent, its propose tools and the hooks
+	// that apply approved suggestions. Settings are the RESEARCH_* names.
+	researchConfig, err := research.ConfigFromEnv(os.Getenv)
+	if err != nil {
+		sugar.Fatalf("Research settings: %v", err)
+	}
+	researchService := research.New(researchConfig, agentEngine)
+	if err := researchService.Register(); err != nil {
+		sugar.Fatalf("Failed to register research: %v", err)
+	}
+	profilesHandler.OnCompanyCreated = researchService.OnCompanyCreated
+	researchHandler := research.NewHandler(researchService)
+
 	signatureService := services.NewSignatureService(emailService)
 	signatureHandler := handlers.NewSignatureHandler(signatureService)
 	userSignatureService := services.NewUserSignatureService()
@@ -371,6 +385,7 @@ func main() {
 		profilesHandler,
 		capturesHandler,
 		proposalsHandler,
+		researchHandler,
 	)
 
 	// Background work runs on River: agent runs, the reaper and periodic sweeps.

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 
 	"backend/modules/proposals"
@@ -69,6 +72,47 @@ func (r *rRun) addServerSteps(m *anthropic.BetaMessage) error {
 	return nil
 }
 
+// rPageDate reads a search result's page_age, either a date or an age such as
+// "3 days ago". It returns nil for anything it does not understand, so a source
+// is never given a date it did not state.
+func rPageDate(age string, now time.Time) *time.Time {
+	age = strings.TrimSpace(age)
+	if age == "" {
+		return nil
+	}
+	for _, layout := range []string{"January 2, 2006", "Jan 2, 2006", "2 January 2006", "2006-01-02", time.RFC3339} {
+		if t, err := time.Parse(layout, age); err == nil {
+			return &t
+		}
+	}
+	m := rRelativeAge.FindStringSubmatch(strings.ToLower(age))
+	if m == nil {
+		return nil
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n > 1000 {
+		return nil
+	}
+	var t time.Time
+	switch m[2] {
+	case "minute":
+		t = now.Add(-time.Duration(n) * time.Minute)
+	case "hour":
+		t = now.Add(-time.Duration(n) * time.Hour)
+	case "day":
+		t = now.AddDate(0, 0, -n)
+	case "week":
+		t = now.AddDate(0, 0, -7*n)
+	case "month":
+		t = now.AddDate(0, -n, 0)
+	default:
+		t = now.AddDate(-n, 0, 0)
+	}
+	return &t
+}
+
+var rRelativeAge = regexp.MustCompile(`^(\d+)\s+(minute|hour|day|week|month|year)s?\s+ago$`)
+
 // rParseWeb reads the sources out of a raw web result block.
 func rParseWeb(raw string, now time.Time) ([]proposals.Evidence, bool, string, error) {
 	var blk rWebBlock
@@ -109,6 +153,7 @@ func rParseWeb(raw string, now time.Time) ([]proposals.Evidence, bool, string, e
 			}
 		}
 		ev.RetrievedAt = &at
+		ev.PublishedAt = rPageDate(it.PageAge, now)
 		out = append(out, ev)
 	}
 	if blk.Type == "web_fetch_tool_result" && len(out) == 1 {

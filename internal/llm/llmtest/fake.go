@@ -112,6 +112,7 @@ func (f *Fake) Configured() bool {
 
 // Turn implements llm.Client.
 func (f *Fake) Turn(ctx context.Context, req llm.TurnRequest) (*llm.TurnResponse, error) {
+	req.Meta = llm.ScopeMeta(ctx, req.Meta)
 	f.mu.Lock()
 	f.requests = append(f.requests, req)
 	var next scriptedTurn
@@ -140,6 +141,7 @@ func (f *Fake) Turn(ctx context.Context, req llm.TurnRequest) (*llm.TurnResponse
 		f.record(ctx, req.Meta, req.Model, nil, err)
 		return nil, err
 	}
+	llm.ScopeAdd(ctx, next.resp.Usage)
 	f.record(ctx, req.Meta, req.Model, next.resp, nil)
 	return next.resp, nil
 }
@@ -161,7 +163,7 @@ func (f *Fake) UploadFile(ctx context.Context, up llm.FileUpload) (string, error
 	}
 	f.mu.Unlock()
 
-	f.record(ctx, up.Meta, "", nil, scriptedErr)
+	f.record(ctx, llm.ScopeMeta(ctx, up.Meta), "", nil, scriptedErr)
 	if scriptedErr != nil {
 		return "", scriptedErr
 	}

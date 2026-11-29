@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -22,7 +23,26 @@ import (
 // Handler serves the /profiles endpoints. Permissions are enforced by route
 // middleware (profiles.view / manage / merge); view_sensitive is checked here
 // and only decides whether values are masked.
-type Handler struct{}
+type Handler struct {
+	// OnCompanyCreated, when set, is called after CreateCompany really created
+	// a company (not when it matched an existing one or found possible
+	// duplicates). It must return quickly; a panic in it is recovered so the
+	// create request still succeeds. ResearchIQ uses it to start research.
+	OnCompanyCreated func(ctx context.Context, db *gorm.DB, actor Actor, companyID uuid.UUID)
+}
+
+// companyCreated calls the OnCompanyCreated hook without letting it fail the request.
+func (h *Handler) companyCreated(c echo.Context, db *gorm.DB, actor Actor, id uuid.UUID) {
+	if h.OnCompanyCreated == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			c.Logger().Errorf("profiles: company created hook panicked")
+		}
+	}()
+	h.OnCompanyCreated(c.Request().Context(), db, actor, id)
+}
 
 // Duplicate checks are limited per user: a loop of checks is how someone would
 // probe for names, emails or phone numbers.
@@ -708,6 +728,9 @@ func (h *Handler) CreateCompany(c echo.Context) error {
 	res, err := CreateCompany(db, actor, in, CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: req.Source.toInput()})
 	if err != nil {
 		return fail(c, err)
+	}
+	if res.Outcome == OutcomeCreated {
+		h.companyCreated(c, db, actor, res.ID)
 	}
 	return h.createResponse(c, actor, db, res, EntityCompany)
 }

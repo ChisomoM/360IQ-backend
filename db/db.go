@@ -2,6 +2,7 @@ package db
 
 import (
 	"fmt"
+	"net/url"
 	"sync"
 	"time"
 
@@ -91,10 +92,16 @@ func buildDSN(cfg *config.Config, dbName, username, password string) string {
 	if stmtTimeout <= 0 {
 		stmtTimeout = 30000
 	}
-	return fmt.Sprintf(
-		"postgres://%s:%s@%s:%s/%s?sslmode=%s&statement_timeout=%d",
-		username, password, cfg.DBHost, cfg.DBPort, dbName, sslMode, stmtTimeout,
-	)
+	// url.URL escapes the credentials, so a password with @, :, / or # in it
+	// does not change which host or database the address names.
+	dsn := url.URL{
+		Scheme:   "postgres",
+		User:     url.UserPassword(username, password),
+		Host:     cfg.DBHost + ":" + cfg.DBPort,
+		Path:     "/" + dbName,
+		RawQuery: fmt.Sprintf("sslmode=%s&statement_timeout=%d", sslMode, stmtTimeout),
+	}
+	return dsn.String()
 }
 
 // resolveAppCreds returns the runtime DB credentials (app role), falling back

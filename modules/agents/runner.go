@@ -339,7 +339,10 @@ func (r *rRun) buildTools() ([]anthropic.BetaToolUnionParam, error) {
 	return out, nil
 }
 
-// rToolParam builds a strict client tool from a Tool.
+// rToolParam builds a client tool from a Tool. Read tools are strict. Propose
+// tools are not: their nested schemas together exceed the API's compiled
+// grammar limit (400 "the compiled grammar is too large"), and code validates
+// everything they receive.
 func rToolParam(t Tool) anthropic.BetaToolUnionParam {
 	schema := anthropic.BetaToolInputSchemaParam{}
 	extra := map[string]any{}
@@ -361,7 +364,10 @@ func rToolParam(t Tool) anthropic.BetaToolUnionParam {
 		extra["additionalProperties"] = false
 	}
 	schema.ExtraFields = extra
-	p := anthropic.BetaToolParam{Name: t.Name(), InputSchema: schema, Strict: anthropic.Bool(true)}
+	p := anthropic.BetaToolParam{Name: t.Name(), InputSchema: schema}
+	if t.Class() != ToolPropose {
+		p.Strict = anthropic.Bool(true)
+	}
 	if d := t.Description(); d != "" {
 		p.Description = anthropic.String(d)
 	}
@@ -822,6 +828,8 @@ func (r *rRun) turnFailed(ctx context.Context, req llm.TurnRequest, resp *llm.Tu
 		}
 		return r.finish(ctx, RunCancelled, StopCancelled, "")
 	default:
+		// the error holds the status, type and request id, never request content
+		r.e.logger().Error("agents: model turn failed", "run_id", r.run.ID, "agent", r.run.Agent, "error", err)
 		return r.finish(ctx, RunFailed, StopError, rErrKindFatal)
 	}
 }
@@ -910,6 +918,7 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 	spanErr := rSpanInternal // stays when the call leaves early
 	defer func() { endSpan(spanErr) }()
 	failed := ""
+	var cost int64 // spent on model calls the tool made itself
 	switch {
 	case !ok:
 		failed = rSpanUnknownTool
@@ -924,7 +933,12 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 			res = ToolResult{Content: "permission denied for tool " + u.Name, IsError: true, Summary: u.Name + ": permission denied"}
 			break
 		}
-		out, callErr := tool.Call(spanCtx, r.toolCtx(), u.Input)
+		scoped, scope := llm.WithRunScope(spanCtx, r.run.ID)
+		out, callErr := tool.Call(scoped, r.toolCtx(), u.Input)
+		used := scope.Usage()
+		cost = used.CostMicroUSD
+		r.spent.CostMicroUSD += cost
+		r.spent.Tokens += used.InputTokens + used.OutputTokens + used.CacheReadTokens + used.CacheWriteTokens
 		if ctx.Err() != nil {
 			spanErr = rSpanInterrupted
 			return anthropic.BetaContentBlockParamUnion{}, r.shutdownOrCancel(ctx)
@@ -957,7 +971,7 @@ func (r *rRun) callTool(ctx context.Context, u rToolUse) (anthropic.BetaContentB
 		return block, err
 	}
 	sources := append([]proposals.Evidence(nil), res.Sources...)
-	if _, err := r.addStep(rKindTool, u.Name, string(meta), string(raw), sources, res.Summary, res.IsError, 0); err != nil {
+	if _, err := r.addStep(rKindTool, u.Name, string(meta), string(raw), sources, res.Summary, res.IsError, cost); err != nil {
 		return block, err
 	}
 	if len(res.ProposalIDs) > 0 {

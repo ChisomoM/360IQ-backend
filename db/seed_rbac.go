@@ -152,6 +152,10 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 		{TenantID: tenantID, Code: "hr.leave.approve", Description: "Approval access for leave requests"},
 		{TenantID: tenantID, Code: "hr.reports.export", Description: "Export access for HR reports"},
 
+		// ResearchIQ: possible politically exposed persons are sensitive, so only
+		// administrators see and decide them by default.
+		{TenantID: tenantID, Code: "research.pep", Description: "View and decide possible politically exposed person matches"},
+
 		// System Settings
 		{TenantID: tenantID, Code: "system.settings.update", Description: "Modify global system configuration"},
 		{TenantID: tenantID, Code: "system.settings", Description: "General system settings access"},

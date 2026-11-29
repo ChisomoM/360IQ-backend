@@ -1,6 +1,7 @@
 package db
 
 import (
+	"net/url"
 	"strings"
 	"testing"
 
@@ -15,6 +16,18 @@ func baseCfg() *config.Config {
 		DBPassword:           "p",
 		Env:                  "development",
 		DBStatementTimeoutMs: 30000,
+	}
+}
+
+func TestBuildDSN_EscapesCredentials(t *testing.T) {
+	const password = "p@ss:w/rd#1 %"
+	u, err := url.Parse(buildDSN(baseCfg(), "360iq", "u", password))
+	if err != nil {
+		t.Fatalf("DSN does not parse: %v", err)
+	}
+	got, _ := u.User.Password()
+	if got != password || u.Host != "127.0.0.1:5432" || u.Path != "/360iq" {
+		t.Fatalf("host %q, path %q, password kept: %v", u.Host, u.Path, got == password)
 	}
 }
 

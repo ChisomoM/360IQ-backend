@@ -215,7 +215,7 @@ type proposeIn struct {
 	SubjectID        string          `json:"subject_id"`
 	Summary          string          `json:"summary"`
 	Content          json.RawMessage `json:"content"`
-	Confidence       float64         `json:"confidence"`
+	Confidence       *float64        `json:"confidence"` // a pointer so a missing value is not read as 0
 	ConfidenceReason string          `json:"confidence_reason"`
 	Evidence         []evidenceIn    `json:"evidence"`
 }
@@ -245,6 +245,9 @@ func (t *proposeTool) Call(ctx context.Context, tc agents.ToolContext, input jso
 	if res != nil {
 		return *res, nil
 	}
+	if in.Confidence == nil {
+		return userError(t.name, "confidence is required: a number from 0 to 1.", "no confidence"), nil
+	}
 	if len(in.Evidence) == 0 {
 		return userError(t.name, "At least one piece of evidence is required.", "no evidence"), nil
 	}
@@ -272,7 +275,7 @@ func (t *proposeTool) Call(ctx context.Context, tc agents.ToolContext, input jso
 	}
 	np := proposals.NewProposal{
 		Type: t.spec.Type, Feature: feature, SubjectKind: subjectKind, SubjectID: subjectID, Fingerprint: fingerprint,
-		Summary: in.Summary, Content: in.Content, Confidence: in.Confidence, ConfidenceReason: in.ConfidenceReason,
+		Summary: in.Summary, Content: in.Content, Confidence: *in.Confidence, ConfidenceReason: in.ConfidenceReason,
 		Evidence: evidence, Model: tc.Model,
 	}
 	if tc.RunID != uuid.Nil {

@@ -10,6 +10,7 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 - If no Claude key is set, the app still starts. AI endpoints answer "not configured" and captures are kept for manual review.
 - If no Whisper server is set, voice capture is unavailable.
 - Anything the AI suggests as a "proposal" waits for a person to approve or deny it.
+- ResearchIQ researches a company on the web and in its documents, within spending limits, and suggests updates.
 
 ## Technical overview
 
@@ -22,6 +23,7 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 | Proposals | `modules/proposals` | Review lifecycle for AI suggestions |
 | Captures | `modules/captures` | Leads from a form, card photo, voice debrief or note |
 | Agent runtime | `modules/agents` | Durable runs queued with River on Postgres |
+| ResearchIQ | `modules/research` | The company research agent and its approval hooks |
 
 ## Configuration
 
@@ -37,6 +39,9 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 | `WHISPER_BASE_URL` | Address of the Whisper server | Voice capture is unavailable |
 | `WHISPER_MODEL` | Transcription model | `Systran/faster-whisper-small` |
 | `WHISPER_API_KEY` | Bearer token, if the server needs one | No token is sent |
+| `RESEARCH_AUTO_ON_CREATE` | Start research when a user creates a company | `true` |
+| `RESEARCH_RUN_CAP_USD` | Most one research run may spend | 1.50 |
+| `RESEARCH_COMPANY_CAP_USD` | Most one company may spend in 30 days | 5.00 |
 
 ## Claude port (`internal/llm`)
 
@@ -152,7 +157,8 @@ In plain English: the AI suggests, with a stated confidence and its sources. A p
 - All need `documents.read`. Editing, approving and denying also need the permission of the proposal type, and lists show only types the user has that permission for. Proposals citing documents the user cannot open are hidden.
 - Confidence is advice for the reviewer (bands `LOW`, `MEDIUM` from 0.4, `HIGH` from 0.75). It does not feed any score or automatic decision.
 - An exact repeat of an approved proposal is refused. A denied proposal may be proposed again.
-- Not wired yet: `main.go` registers no approval hooks, so no proposal type can be created.
+- Approval hooks exist for the research types listed under ResearchIQ.
+- A proposal about a company or person includes `subject_name` for viewers with `profiles.view`. A hook may ask for every view to be audited.
 
 ## Agent runtime (`modules/agents`)
 
@@ -160,7 +166,31 @@ In plain English: the AI suggests, with a stated confidence and its sources. A p
 
 `modules/agents/tools` registers read tools over company and person profiles and over documents, each limited to what the run's user may see. It also provides a builder for propose tools and the web access settings that block social media. No tool writes data directly.
 
-Not wired yet: `main.go` registers no agent definitions, so no run can be started.
+Model calls a tool makes itself, such as reading a scanned page, are counted in the run's budget and cost.
+
+The registered agent is `research.company`.
+
+## ResearchIQ (`modules/research`)
+
+In plain English: from a company's page, a user starts research. The agent reads the record, searches the web, reads linked documents and makes suggestions with sources and its own confidence. Only a person's approval writes anything.
+
+| Method and path (under `/api/v1/research`) | Permission |
+|---|---|
+| `GET /companies/:id` | `profiles.view` |
+| `POST /companies/:id/runs` | `profiles.manage` |
+| `GET /runs/:id` | `profiles.view` |
+| `POST /runs/:id/cancel` | `profiles.view`, and only the starter or an admin |
+
+| Suggestion type | Needed to decide it |
+|---|---|
+| `research.field`, `research.person`, `research.signal` | `profiles.manage` |
+| `research.note` (background and reputation notes) | `profiles.view_sensitive` |
+| `research.pep` (possible politically exposed person) | `research.pep`, plus a reviewer note |
+
+- One active run per company. A run is limited by turns, tool calls, searches, fetches, tokens, time and money.
+- People without `research.pep` do not see PEP suggestions, and in a run that checked for one they see no web search or fetch details.
+- Reviewing suggestions also needs `documents.read`.
+- Full contract: `doc/plans/research-api-contract.md` at the project root.
 
 ## Tracing and cost reports
 

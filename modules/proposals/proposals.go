@@ -28,7 +28,7 @@ import (
 const (
 	StatusProposed   = "PROPOSED"
 	StatusApproved   = "APPROVED"
-	StatusDenied     = "DENIED" // returned by Deny; the row itself is deleted
+	StatusDenied     = "DENIED"     // returned by Deny; the row itself is deleted
 	StatusSuperseded = "SUPERSEDED" // replaced by a newer proposal with the same fingerprint
 )
 
@@ -101,6 +101,13 @@ type ApprovalHook interface {
 	Apply(tx *gorm.DB, actor profiles.Actor, p *models.Proposal, final json.RawMessage) error
 	// Permission is the permission code needed to approve or deny this type.
 	Permission() string
+}
+
+// ViewAudited is an optional ApprovalHook behaviour for sensitive claims. When
+// AuditViews reports true, every time a proposal of that type is returned to a
+// person by List or Get, an audit row records who saw it.
+type ViewAudited interface {
+	AuditViews() bool
 }
 
 // SourceText returns the stored text of a source so code can check that a

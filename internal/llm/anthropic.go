@@ -63,6 +63,7 @@ func (a *Anthropic) Configured() bool { return a.cfg.APIKey != "" }
 func (a *Anthropic) Turn(ctx context.Context, req TurnRequest) (*TurnResponse, error) {
 	start := time.Now()
 	model := a.resolveModel(req)
+	req.Meta = ScopeMeta(ctx, req.Meta)
 
 	resp, err := a.turn(ctx, req, model)
 
@@ -78,6 +79,7 @@ func (a *Anthropic) Turn(ctx context.Context, req TurnRequest) (*TurnResponse, e
 		rec.Model = resp.Model
 		rec.FellBack = resp.FellBack
 		rec.Usage = resp.Usage
+		ScopeAdd(ctx, resp.Usage)
 	}
 	a.record(ctx, rec)
 	return resp, err
@@ -141,7 +143,7 @@ func (a *Anthropic) UploadFile(ctx context.Context, f FileUpload) (string, error
 	start := time.Now()
 	id, err := a.upload(ctx, f)
 	a.record(ctx, CallRecord{
-		Meta:      f.Meta,
+		Meta:      ScopeMeta(ctx, f.Meta),
 		ErrorKind: KindOf(err),
 		Duration:  time.Since(start),
 		At:        start,

@@ -521,7 +521,21 @@ func (s *Service) list(db *gorm.DB, actor profiles.Actor, f ListFilter) ([]model
 	if err := q.Order("created_at DESC, id DESC").Limit(limit).Offset(offset).Find(&out).Error; err != nil {
 		return nil, 0, err
 	}
+	for i := range out {
+		if err := s.auditView(db, actor, &out[i]); err != nil {
+			return nil, 0, err
+		}
+	}
 	return out, total, nil
+}
+
+// auditView records that the actor was shown a proposal of an audited type. A
+// view that cannot be recorded is not shown.
+func (s *Service) auditView(db *gorm.DB, actor profiles.Actor, p *models.Proposal) error {
+	if h, ok := s.Hooks[p.Type].(ViewAudited); !ok || !h.AuditViews() {
+		return nil
+	}
+	return audit(db, actor, "PROPOSAL_VIEW", p, nil)
 }
 
 func (s *Service) get(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.Proposal, error) {
@@ -539,6 +553,9 @@ func (s *Service) get(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.
 		if errors.Is(err, ErrNoHook) || errors.Is(err, ErrForbidden) {
 			return nil, ErrNotFound
 		}
+		return nil, err
+	}
+	if err := s.auditView(db, actor, &p); err != nil {
 		return nil, err
 	}
 	return &p, nil
