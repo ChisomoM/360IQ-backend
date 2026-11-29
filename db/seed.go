@@ -39,6 +39,13 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 
 	// Seed tenant-specific data (roles, permissions, organizational structure)
 	tenantID := cfg.DefaultTenantID
+
+	// The tenant row must exist before roles and grants reference it.
+	if id, err := uuid.Parse(tenantID); err == nil {
+		if err := seedDefaultTenant(db, id, logger); err != nil {
+			return err
+		}
+	}
 	if err := SeedTenantDB(db, tenantID, cfg, logger); err != nil {
 		return err
 	}
@@ -70,18 +77,17 @@ func Seed(migrationDB *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) e
 	return nil
 }
 
-// seedDefaultTenant seeds the default tenant record (replaces seedMetaDB)
-func seedDefaultTenant(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogger) error {
-	var count int64
-	db.Model(&models.Tenant{}).Count(&count)
-	if count > 0 {
-		logger.Info("Default tenant already seeded, skipping.")
+// seedDefaultTenant creates the DEFAULT_TENANT_ID tenant row when it is missing,
+// with that exact id, so the roles, grants and admin seeded for it can be used.
+func seedDefaultTenant(db *gorm.DB, tenantID uuid.UUID, logger *zap.SugaredLogger) error {
+	var existingTenant models.Tenant
+	if err := db.Unscoped().Where("id = ?", tenantID).First(&existingTenant).Error; err == nil {
 		return nil
+	} else if err != gorm.ErrRecordNotFound {
+		return err
 	}
 
-	// Create default tenant
-	namePrefix := strings.ToUpper(strings.Split(cfg.DefaultTenantID, "-")[0])
-	var existingTenant models.Tenant
+	namePrefix := strings.ToUpper(strings.Split(tenantID.String(), "-")[0])
 	err := db.Where("name = ?", namePrefix).First(&existingTenant).Error
 	if err != nil {
 		if gorm.ErrRecordNotFound == err {
@@ -108,11 +114,12 @@ func seedDefaultTenant(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogge
 			configJSON, _ := json.Marshal(defaultConfig)
 
 			tenant := models.Tenant{
-				Name:     namePrefix,
-				Status:   "active",
-				Type:     "professional",
-				Config:   string(configJSON),
-				Features: "{}",
+				BaseModel: models.BaseModel{ID: tenantID},
+				Name:      namePrefix,
+				Status:    "active",
+				Type:      "professional",
+				Config:    string(configJSON),
+				Features:  "{}",
 			}
 			if err := db.Create(&tenant).Error; err != nil {
 				logger.Errorf("Failed to seed tenant: %v", err)
@@ -122,6 +129,8 @@ func seedDefaultTenant(db *gorm.DB, cfg *config.Config, logger *zap.SugaredLogge
 		} else {
 			return err
 		}
+	} else {
+		return fmt.Errorf("a tenant named %q already exists with another id; it cannot be used as DEFAULT_TENANT_ID %s", namePrefix, tenantID)
 	}
 
 	return nil
