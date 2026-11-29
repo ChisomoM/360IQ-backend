@@ -2,15 +2,24 @@ package captures
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
 	"time"
 
 	"backend/external/clients"
+	"backend/internal/llm"
+	"backend/internal/llm/llmtest"
+	"backend/internal/stt"
 )
 
-// FakeAI is an AI client for tests. It never calls a provider.
+// FakeAI is a scripted stand-in for both model dependencies, for tests that do
+// not care about the exact request: it is an llm.Client (a request with an image
+// goes to Media, any other request goes to Text) and an stt.Transcriber (the
+// recording goes to Media, which answers with a {"segments":[...]} JSON). It
+// never calls a provider. Tests of the request itself use llmtest.Fake.
 type FakeAI struct {
 	mu         sync.Mutex
 	Text       func(prompt string) (string, error)
@@ -19,28 +28,97 @@ type FakeAI struct {
 	MediaCalls []clients.MediaRequest
 }
 
-// Complete implements the text interface.
-func (f *FakeAI) Complete(_ context.Context, prompt string) (string, error) {
-	f.mu.Lock()
-	f.Prompts = append(f.Prompts, prompt)
-	fn := f.Text
-	f.mu.Unlock()
-	if fn == nil {
-		return "", errors.New("fake: no text handler")
-	}
-	return fn(prompt)
+var (
+	_ llm.Client      = (*FakeAI)(nil)
+	_ stt.Transcriber = (*FakeAI)(nil)
+)
+
+// Configured implements llm.Client.
+func (f *FakeAI) Configured() bool { return true }
+
+// Available implements stt.Transcriber.
+func (f *FakeAI) Available() bool { return true }
+
+// UploadFile implements llm.Client; captures never upload files.
+func (f *FakeAI) UploadFile(context.Context, llm.FileUpload) (string, error) {
+	return "", errors.New("fake: uploads are not supported")
 }
 
-// GenerateFromMedia implements the media interface.
-func (f *FakeAI) GenerateFromMedia(_ context.Context, req clients.MediaRequest) (string, error) {
+// Turn implements llm.Client.
+func (f *FakeAI) Turn(_ context.Context, req llm.TurnRequest) (*llm.TurnResponse, error) {
+	var text strings.Builder
+	var image []byte
+	mime := ""
+	for _, m := range req.Messages {
+		if m.OfUser == nil {
+			continue
+		}
+		for _, b := range m.OfUser.Content {
+			if b.OfText != nil {
+				text.WriteString(b.OfText.Text)
+			}
+			if b.OfImage != nil && b.OfImage.Source.OfBase64 != nil {
+				mime = string(b.OfImage.Source.OfBase64.MediaType)
+				image, _ = base64.StdEncoding.DecodeString(b.OfImage.Source.OfBase64.Data)
+			}
+		}
+	}
+	var out string
+	var err error
+	f.mu.Lock()
+	textFn, mediaFn := f.Text, f.Media
+	if image != nil {
+		f.MediaCalls = append(f.MediaCalls, clients.MediaRequest{MIME: mime, Data: image, Prompt: text.String()})
+	} else {
+		f.Prompts = append(f.Prompts, text.String())
+	}
+	f.mu.Unlock()
+	switch {
+	case image != nil && mediaFn != nil:
+		out, err = mediaFn(clients.MediaRequest{MIME: mime, Data: image, Prompt: text.String()})
+	case image == nil && textFn != nil:
+		out, err = textFn(text.String())
+	default:
+		err = errors.New("fake: no handler")
+	}
+	if err != nil {
+		return nil, err
+	}
+	return llmtest.Text(out), nil
+}
+
+// Transcribe implements stt.Transcriber.
+func (f *FakeAI) Transcribe(_ context.Context, a stt.Audio) (*stt.Transcript, error) {
+	req := clients.MediaRequest{MIME: a.MIME, Data: a.Data}
 	f.mu.Lock()
 	f.MediaCalls = append(f.MediaCalls, req)
 	fn := f.Media
 	f.mu.Unlock()
 	if fn == nil {
-		return "", errors.New("fake: no media handler")
+		return nil, errors.New("fake: no media handler")
 	}
-	return fn(req)
+	raw, err := fn(req)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Segments []struct {
+			Start float64 `json:"start_seconds"`
+			Text  string  `json:"text"`
+		} `json:"segments"`
+	}
+	if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+		return nil, errors.New("fake: bad transcript json")
+	}
+	if len(doc.Segments) == 0 {
+		return nil, stt.ErrNoSpeech
+	}
+	tr := &stt.Transcript{}
+	for _, s := range doc.Segments {
+		tr.Segments = append(tr.Segments, stt.Segment{Start: time.Duration(s.Start * float64(time.Second)), Text: s.Text})
+		tr.Text += s.Text + "\n"
+	}
+	return tr, nil
 }
 
 // MemoryStore is an in-memory BlobStore for tests, with failure switches.

@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"backend/internal/llm"
 	"backend/models"
 	"backend/pkg/response"
 	"backend/services"
@@ -15,6 +16,33 @@ import (
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
 )
+
+// maxChartDataRunes caps the chart data sent to the predictive analysis call.
+const maxChartDataRunes = 100000
+
+// aiActorFrom builds the ledger attribution for a request from the tenant id and
+// the user id set by the auth middleware.
+func aiActorFrom(c echo.Context, tenantID string) services.AIActor {
+	userID, _ := c.Get("user_id").(string)
+	return services.NewAIActor(tenantID, userID)
+}
+
+// respondAIError turns a failed model call into an HTTP answer. Provider
+// messages and bodies are logged, never sent to the client.
+func respondAIError(c echo.Context, err error, what string) error {
+	log.Printf("[AI] %s: %v", what, err)
+	switch llm.KindOf(err) {
+	case llm.KindNotConfigured:
+		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured"))
+	case llm.KindRefusal:
+		return c.JSON(http.StatusUnprocessableEntity, response.Error("The AI could not process this content. Try a different document or rephrase your request."))
+	case llm.KindRetryable:
+		c.Response().Header().Set("Retry-After", "30")
+		return c.JSON(http.StatusServiceUnavailable, response.Error("The AI service is busy or temporarily unavailable. Please try again in about 30 seconds."))
+	default:
+		return c.JSON(http.StatusInternalServerError, response.Error(what+". Please try again later."))
+	}
+}
 
 // AIHandler exposes document AI-intelligence endpoints (summarize, analyze).
 type AIHandler struct {
@@ -39,7 +67,7 @@ func NewAIHandler(
 // POST /api/v1/documents/:id/summarize
 func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 	if h.aiService == nil {
-		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured — set OPENAI_API_KEY in .env"))
+		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured"))
 	}
 
 	tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -84,9 +112,9 @@ func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 		return c.JSON(http.StatusUnprocessableEntity, response.Error("Document has insufficient text content for analysis"))
 	}
 
-	summary, err := h.aiService.Summarize(c.Request().Context(), text, doc.Title, doc.DocumentType)
+	summary, err := h.aiService.Summarize(c.Request().Context(), aiActorFrom(c, tenantID), text, doc.Title, doc.DocumentType)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("AI summarization failed: "+err.Error()))
+		return respondAIError(c, err, "AI summarization failed")
 	}
 
 	return c.JSON(http.StatusOK, response.Success(summary))
@@ -96,7 +124,7 @@ func (h *AIHandler) SummarizeDocument(c echo.Context) error {
 // POST /api/v1/documents/:id/analyze
 func (h *AIHandler) AnalyzeDocument(c echo.Context) error {
 	if h.aiService == nil {
-		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured — set OPENAI_API_KEY in .env"))
+		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured"))
 	}
 
 	tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -141,9 +169,9 @@ func (h *AIHandler) AnalyzeDocument(c echo.Context) error {
 		return c.JSON(http.StatusUnprocessableEntity, response.Error("Document has insufficient text content for analysis"))
 	}
 
-	analysis, err := h.aiService.Analyze(c.Request().Context(), text, doc.Title, doc.DocumentType)
+	analysis, err := h.aiService.Analyze(c.Request().Context(), aiActorFrom(c, tenantID), text, doc.Title, doc.DocumentType)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("AI analysis failed: "+err.Error()))
+		return respondAIError(c, err, "AI analysis failed")
 	}
 
 	return c.JSON(http.StatusOK, response.Success(analysis))
@@ -282,10 +310,10 @@ func (h *AIHandler) Chat(c echo.Context) error {
 		}
 
 		// Call the AI chat service with document context
-		reply, err := h.aiService.ChatWithDocument(c.Request().Context(), req.Message, doc.Title, doc.DocumentType, docText, req.History)
+		reply, err := h.aiService.ChatWithDocument(c.Request().Context(), aiActorFrom(c, tenantID), req.Message, doc.Title, doc.DocumentType, docText, req.History)
 		if err != nil {
 			log.Printf("[Chat] aiService.ChatWithDocument error: %v", err)
-			return c.JSON(http.StatusInternalServerError, response.Error("AI chat failed: "+err.Error()))
+			return respondAIError(c, err, "AI chat failed")
 		}
 
 		log.Printf("[Chat] Reply len=%d (with document context)", len(reply))
@@ -296,10 +324,10 @@ func (h *AIHandler) Chat(c echo.Context) error {
 	}
 
 	// Call the standard AI chat service (no document context)
-	reply, err := h.aiService.Chat(c.Request().Context(), req.Message, req.History)
+	reply, err := h.aiService.Chat(c.Request().Context(), aiActorFrom(c, tenantID), req.Message, req.History)
 	if err != nil {
 		log.Printf("[Chat] aiService.Chat error: %v", err)
-		return c.JSON(http.StatusInternalServerError, response.Error("AI chat failed: "+err.Error()))
+		return respondAIError(c, err, "AI chat failed")
 	}
 	log.Printf("[Chat] Reply len=%d (no document context)", len(reply))
 
@@ -377,7 +405,7 @@ func (h *AIHandler) CompareDocumentChartData(c echo.Context) error {
 // POST /api/v1/ai/predictive-analysis
 func (h *AIHandler) GeneratePredictiveAnalysis(c echo.Context) error {
 	if h.aiService == nil {
-		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured — set OPENAI_API_KEY in .env"))
+		return c.JSON(http.StatusServiceUnavailable, response.Error("AI service is not configured"))
 	}
 
 	tenantDB, ok := c.Get("db").(*gorm.DB)
@@ -401,13 +429,15 @@ func (h *AIHandler) GeneratePredictiveAnalysis(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Chart data is required"))
 	}
 
+	tenantID, _ := c.Get("tenantID").(string)
+
 	// Serialize chart data for AI context
 	chartDataBytes, _ := json.Marshal(req.ChartData)
 	chartDataStr := string(chartDataBytes)
 
-	// Cap chart data context to reasonable size
-	if len(chartDataStr) > 2000 {
-		chartDataStr = chartDataStr[:2000] + "\n[... data truncated ...]"
+	// Cap chart data context to a size that keeps the request small (cut on a character boundary)
+	if r := []rune(chartDataStr); len(r) > maxChartDataRunes {
+		chartDataStr = string(r[:maxChartDataRunes]) + "\n[... data truncated ...]"
 	}
 
 	// Build document info string
@@ -431,12 +461,13 @@ func (h *AIHandler) GeneratePredictiveAnalysis(c echo.Context) error {
 	// Call AI service for predictive analysis
 	analysis, err := h.aiService.GeneratePredictiveAnalysis(
 		c.Request().Context(),
+		aiActorFrom(c, tenantID),
 		chartDataStr,
 		documentInfo,
 		metricsContext,
 	)
 	if err != nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Predictive analysis failed: "+err.Error()))
+		return respondAIError(c, err, "Predictive analysis failed")
 	}
 
 	return c.JSON(http.StatusOK, response.Success(analysis))

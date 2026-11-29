@@ -129,7 +129,7 @@ func (h *Handler) Meta(c echo.Context) error {
 	can := func(code string) bool { return services.UserHasPermission(clean(rc.db), rc.actor.User, code) }
 	return c.JSON(http.StatusOK, response.Success(map[string]interface{}{
 		"methods":      []string{MethodForm, MethodCard, MethodVoice, MethodNote},
-		"ai_available": h.svc.AI != nil,
+		"ai_available": h.svc.AIAvailable(),
 		"files_ready":  h.svc.Blobs != nil,
 		"limits": map[string]interface{}{
 			"image_bytes": MaxImageBytes, "audio_bytes": MaxAudioBytes, "audio_seconds": MaxAudioSeconds, "note_chars": maxNoteRunes,

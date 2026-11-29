@@ -141,14 +141,15 @@ func NewRegistry() *Registry {
 
 // Errors.
 var (
-	ErrDuplicate      = errors.New("already registered")
-	ErrUnknownTool    = errors.New("unknown tool")
-	ErrUnknownAgent   = errors.New("unknown agent")
-	ErrForbidden      = errors.New("the starting user no longer has permission for this run")
-	ErrBudget         = errors.New("run budget used up")
-	ErrRunNotFound    = errors.New("run not found")
-	ErrRunTerminal    = errors.New("run has already finished")
-	errNotImplemented = errors.New("not implemented")
+	ErrDuplicate    = errors.New("already registered")
+	ErrUnknownTool  = errors.New("unknown tool")
+	ErrUnknownAgent = errors.New("unknown agent")
+	ErrForbidden    = errors.New("the starting user no longer has permission for this run")
+	ErrBudget       = errors.New("run budget used up")
+	ErrRunNotFound  = errors.New("run not found")
+	ErrRunTerminal  = errors.New("run has already finished")
+
+	ErrInvalidDefinition = errors.New("agent definition must set MaxTurns and MaxWall, and MaxSearches and MaxFetches when it has web access")
 )
 
 // RegisterTool adds a tool.
@@ -167,9 +168,17 @@ func (r *Registry) Tool(name string) (Tool, bool) {
 }
 
 // RegisterAgent adds a definition. All its tools must already be registered.
+// MaxTurns and MaxWall must be set, and a definition with web access must set
+// MaxSearches and MaxFetches, so every run has an enforceable limit.
 func (r *Registry) RegisterAgent(d Definition) error {
 	if _, ok := r.defs[d.Name]; ok {
 		return ErrDuplicate
+	}
+	if d.Budget.MaxTurns <= 0 || d.Budget.MaxWall <= 0 {
+		return ErrInvalidDefinition
+	}
+	if d.Web != nil && (d.Budget.MaxSearches <= 0 || d.Budget.MaxFetches <= 0) {
+		return ErrInvalidDefinition
 	}
 	for _, n := range d.Tools {
 		if _, ok := r.tools[n]; !ok {
@@ -200,8 +209,34 @@ type StartRequest struct {
 	Budget      *Budget // optional override, may only lower the definition's limits
 }
 
-// Engine is the public face of the runtime. Q1 implements Start, Cancel, Get,
-// Steps and the River workers; Q2 implements the loop the worker calls.
+// WaitError is returned by Execute after it has set the run to WAITING (for
+// example a retryable provider error). The River worker re-enqueues the run's
+// job to run after Delay. Execute also stores models.AgentRun.NextAttemptAt.
+type WaitError struct {
+	Delay time.Duration
+	Cause error
+}
+
+func (e *WaitError) Error() string {
+	if e.Cause == nil {
+		return "run waiting"
+	}
+	return "run waiting: " + e.Cause.Error()
+}
+
+func (e *WaitError) Unwrap() error { return e.Cause }
+
+// Engine is the public face of the runtime.
+//
+// Method ownership (Wave 2):
+//   - Q1 (queue*.go, worker*.go, engine_start.go): Start(ctx, db, StartRequest) (uuid.UUID, error),
+//     Cancel(ctx, db, actor, runID) error, StartWorkers, StopWorkers, Periodic, the reaper.
+//   - Q2 (runner*.go, budget*.go): Execute(ctx, db, tenantID, runID) error, which runs or
+//     resumes one run to a terminal or WAITING status. The River worker calls it.
+//
+// Cancellation contract: Cancel sets models.AgentRun.CancelledBy (and moves a QUEUED run
+// straight to CANCELLED). Execute checks CancelledBy at every control point and finishes
+// the run as CANCELLED.
 type Engine struct {
 	Registry      *Registry
 	LLM           llm.Client
@@ -210,23 +245,6 @@ type Engine struct {
 	HasPermission PermissionChecker
 	Now           func() time.Time
 
-	// Set by Q1 during setup (River client and worker pool).
+	// queue holds Q1's River client and worker state. Only Q1's files read or set it.
 	queue any
-}
-
-// Start validates the request, stores a QUEUED run and enqueues it in the
-// same transaction as tx when tx is not nil.
-func (e *Engine) Start(ctx context.Context, tx *gorm.DB, req StartRequest) (uuid.UUID, error) {
-	return uuid.Nil, errNotImplemented
-}
-
-// Cancel stops a run at its next control point.
-func (e *Engine) Cancel(ctx context.Context, db *gorm.DB, actor profiles.Actor, runID uuid.UUID) error {
-	return errNotImplemented
-}
-
-// Execute runs (or resumes) one run to a terminal or WAITING status. Called by
-// the River worker; implemented by Q2.
-func (e *Engine) Execute(ctx context.Context, db *gorm.DB, tenantID string, runID uuid.UUID) error {
-	return errNotImplemented
 }

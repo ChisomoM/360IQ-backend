@@ -80,7 +80,7 @@ func newCapEnv(t *testing.T) *capEnv {
 		return `{"fields":[{"key":"person_first_name","value":"Chipo","confidence":0.9,"at_seconds":0},{"key":"person_last_name","value":"Banda","confidence":0.9,"at_seconds":0}]}`, nil
 	}
 	store := captures.NewMemoryStore()
-	svc := captures.NewService(ai, store)
+	svc := captures.NewService(ai, ai, store)
 
 	e := echo.New()
 	api := e.Group("/api/v1", func(next echo.HandlerFunc) echo.HandlerFunc {

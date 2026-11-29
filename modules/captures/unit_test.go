@@ -1,10 +1,16 @@
 package captures
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"backend/internal/llm"
+	"backend/internal/stt"
 	"backend/models"
 )
 
@@ -167,22 +173,76 @@ func TestParseExtractionKeepsMostConfidentSingleValue(t *testing.T) {
 	}
 }
 
-func TestParseTranscript(t *testing.T) {
-	segs, err := ParseTranscript(`{"segments":[{"start_seconds":0,"text":"Hello"},{"start_seconds":12.4,"text":"  two\nlines "},{"start_seconds":5,"text":"late"},{"start_seconds":20,"text":""}]}`)
+func TestSegmentsFromTranscript(t *testing.T) {
+	sec := func(f float64) time.Duration { return time.Duration(f * float64(time.Second)) }
+	segs, err := segmentsFromTranscript(&stt.Transcript{Segments: []stt.Segment{
+		{Start: 0, Text: "Hello"}, {Start: sec(12.4), Text: "  two\nlines "}, {Start: sec(5), Text: "late"}, {Start: sec(20), Text: ""}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(segs) != 3 || segs[1].Start != 12 || segs[1].Text != "two lines" || segs[2].Start < segs[1].Start {
 		t.Errorf("segments: %+v", segs)
 	}
-	if _, err := ParseTranscript(`{"segments":[]}`); err != ErrNoSpeech {
-		t.Errorf("empty should be ErrNoSpeech, got %v", err)
+	// text without timing becomes one segment at 0:00
+	segs, err = segmentsFromTranscript(&stt.Transcript{Text: "Met Bwalya."})
+	if err != nil || len(segs) != 1 || segs[0].Start != 0 {
+		t.Errorf("untimed transcript: %+v %v", segs, err)
 	}
-	for _, bad := range []string{`{"segments":[{"text":"x"}]}`, `{"segments":[{"start_seconds":-1,"text":"x"}]}`, `nope`} {
-		if _, err := ParseTranscript(bad); err == nil {
-			t.Errorf("%s should fail", bad)
+	for _, empty := range []*stt.Transcript{nil, {}, {Text: "  "}, {Segments: []stt.Segment{{Text: " "}}}} {
+		if _, err := segmentsFromTranscript(empty); err != ErrNoSpeech {
+			t.Errorf("empty should be ErrNoSpeech, got %v", err)
 		}
 	}
+	if _, err := segmentsFromTranscript(&stt.Transcript{Text: strings.Repeat("word ", maxTranscriptRunes)}); !errors.Is(err, stt.ErrTooLarge) {
+		t.Errorf("an over-long transcript is too large, got %v", err)
+	}
+}
+
+func TestClassifyMapsModelAndTranscriptionErrors(t *testing.T) {
+	cases := map[string]error{
+		"timeout":                   context.DeadlineExceeded,
+		"invalid_output":            ErrInvalidOutput,
+		"no_speech":                 stt.ErrNoSpeech,
+		"transcription_unavailable": fmt.Errorf("wrapped: %w", stt.ErrUnavailable),
+		"too_large":                 stt.ErrTooLarge,
+		"media_missing":             ErrBlobMissing,
+		"refused":                   &llm.Error{Kind: llm.KindRefusal, Err: errors.New("x")},
+		"not_configured":            &llm.Error{Kind: llm.KindNotConfigured},
+		"provider_error":            &llm.Error{Kind: llm.KindFatal, Err: errors.New("Bwalya leaked")},
+	}
+	for want, err := range cases {
+		if got := classify(err); got != want {
+			t.Errorf("classify(%v) = %s, want %s", err, got, want)
+		}
+	}
+}
+
+func TestExtractionSchemaListsOnlyKnownKeys(t *testing.T) {
+	b, err := json.Marshal(extractionSchema(MethodVoice))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, f := range Fields {
+		if !strings.Contains(s, `"`+f.Key+`"`) {
+			t.Errorf("schema is missing key %s", f.Key)
+		}
+	}
+	if !strings.Contains(s, "at_seconds") || strings.Contains(s, "region") {
+		t.Error("voice schema carries at_seconds, not region")
+	}
+	if !strings.Contains(string(mustJSON(t, extractionSchema(MethodCard))), "region") {
+		t.Error("card schema carries region")
+	}
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
 }
 
 func TestPromptsWrapUntrustedContentAndForbidProtectedCategories(t *testing.T) {
@@ -210,8 +270,8 @@ func TestPromptsWrapUntrustedContentAndForbidProtectedCategories(t *testing.T) {
 	if textPrompt(MethodNote, "x") == textPrompt(MethodNote, "x") {
 		t.Error("each prompt needs its own random marker")
 	}
-	if !strings.Contains(cardPrompt(), "region") || !strings.Contains(transcribePrompt(), "start_seconds") {
-		t.Error("card and transcription prompts are missing their output fields")
+	if !strings.Contains(cardPrompt(), "region") {
+		t.Error("the card prompt is missing its output field")
 	}
 }
 

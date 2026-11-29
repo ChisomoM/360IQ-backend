@@ -3,6 +3,7 @@ package captures
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,21 +12,16 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"backend/external/clients"
+	"backend/internal/llm"
+	"backend/internal/stt"
 	"backend/models"
 	"backend/modules/profiles"
 
+	"github.com/anthropics/anthropic-sdk-go/v2"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
-
-// AI is what the service needs from the model provider: text completion and
-// media reading. Production wires clients.CaptureAI; tests wire a fake.
-type AI interface {
-	clients.TextCompleter
-	clients.MediaGenerator
-}
 
 // Defaults.
 const (
@@ -41,10 +37,12 @@ const (
 	maxAttempts          = 5
 )
 
-// Service holds the dependencies of CaptureIQ. AI may be nil when no provider is
-// configured; captures are then preserved and finished by hand.
+// Service holds the dependencies of CaptureIQ. LLM reads notes, transcripts and
+// card images (Claude); STT turns recordings into text. Either may be nil when
+// not configured; captures are then preserved and finished by hand.
 type Service struct {
-	AI                AI
+	LLM               llm.Client
+	STT               stt.Transcriber
 	Blobs             BlobStore
 	Now               func() time.Time
 	RetainFailedAudio time.Duration
@@ -53,25 +51,20 @@ type Service struct {
 	ProcessTimeout time.Duration
 }
 
-// audioCapable is implemented by AI providers that can tell whether any of
-// their models reads audio.
-type audioCapable interface{ AudioCapable() bool }
+// AIAvailable reports whether a model is configured to read captures.
+func (s *Service) AIAvailable() bool { return s.LLM != nil && s.LLM.Configured() }
 
-// VoiceAvailable reports whether a configured provider can transcribe audio.
-// Without one the app should not offer voice capture.
+// VoiceAvailable reports whether voice capture works: a transcription server
+// is available, a model can read the transcript, and files can be stored.
+// Without all three the app should not offer voice capture.
 func (s *Service) VoiceAvailable() bool {
-	if s.AI == nil || s.Blobs == nil {
-		return false
-	}
-	if a, ok := s.AI.(audioCapable); ok {
-		return a.AudioCapable()
-	}
-	return true
+	return s.STT != nil && s.STT.Available() && s.AIAvailable() && s.Blobs != nil
 }
 
-// NewService returns a service. ai and blobs may be nil.
-func NewService(ai AI, blobs BlobStore) *Service {
-	return &Service{AI: ai, Blobs: blobs, Now: func() time.Time { return time.Now().UTC() }, RetainFailedAudio: RetainFailedAudioFor, ProcessTimeout: processTimeout}
+// NewService returns a service. client, transcriber and blobs may be nil
+// (pass an untyped nil, not a nil pointer inside the interface).
+func NewService(client llm.Client, transcriber stt.Transcriber, blobs BlobStore) *Service {
+	return &Service{LLM: client, STT: transcriber, Blobs: blobs, Now: func() time.Time { return time.Now().UTC() }, RetainFailedAudio: RetainFailedAudioFor, ProcessTimeout: processTimeout}
 }
 
 func clean(db *gorm.DB) *gorm.DB { return db.Session(&gorm.Session{NewDB: true}) }
@@ -328,7 +321,7 @@ func (s *Service) process(db *gorm.DB, c *models.Capture) {
 			"status": StatusAIFailed, "ai_status": aiStatus, "ai_error": code, "updated_at": s.Now(),
 		})
 	}
-	if s.AI == nil {
+	if !s.AIAvailable() {
 		fail("not_configured", AIUnavailable)
 		return
 	}
@@ -341,11 +334,8 @@ func (s *Service) process(db *gorm.DB, c *models.Capture) {
 	case MethodVoice:
 		ext, err = s.readVoice(ctx, db, c, mine)
 	case MethodNote:
-		var raw string
-		raw, err = s.AI.Complete(ctx, textPrompt(MethodNote, c.RawText))
-		if err == nil {
-			ext, err = ParseExtraction(raw, MethodNote, 0)
-		}
+		ext, err = s.extractFields(ctx, c, "captures.extract_note", MethodNote, 0,
+			anthropic.NewBetaTextBlock(textPrompt(MethodNote, c.RawText)))
 	default:
 		err = ErrInvalidOutput
 	}
@@ -353,7 +343,12 @@ func (s *Service) process(db *gorm.DB, c *models.Capture) {
 		return
 	}
 	if err != nil {
-		fail(classify(err), AIFailed)
+		code := classify(err)
+		if code == "transcription_unavailable" {
+			fail(code, AIUnavailable)
+		} else {
+			fail(code, AIFailed)
+		}
 		return
 	}
 	b, _ := json.Marshal(ext)
@@ -365,6 +360,10 @@ func (s *Service) process(db *gorm.DB, c *models.Capture) {
 // errSuperseded means the capture changed (rejected, retried) while the AI worked.
 var errSuperseded = errors.New("capture changed during processing")
 
+// classify turns an error into the short code stored on the capture. The code
+// never carries content. New codes beyond the original set: refused (the model
+// declined), transcription_unavailable (no speech-to-text server) and
+// too_large (the recording or transcript is over the limit).
 func classify(err error) string {
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -373,10 +372,20 @@ func classify(err error) string {
 		return "invalid_output"
 	case errors.Is(err, ErrNoSpeech):
 		return "no_speech"
-	case errors.Is(err, clients.ErrMediaUnsupported):
-		return "unsupported_media"
+	case errors.Is(err, stt.ErrUnavailable):
+		return "transcription_unavailable"
+	case errors.Is(err, stt.ErrTooLarge):
+		return "too_large"
 	case errors.Is(err, ErrBlobMissing):
 		return "media_missing"
+	}
+	switch llm.KindOf(err) {
+	case llm.KindRefusal:
+		return "refused"
+	case llm.KindNotConfigured:
+		return "not_configured"
+	case llm.KindCancelled:
+		return "timeout"
 	}
 	return "provider_error"
 }
@@ -386,11 +395,11 @@ func (s *Service) readCard(ctx context.Context, c *models.Capture) (*Extraction,
 	if err != nil {
 		return nil, ErrBlobMissing
 	}
-	raw, err := s.AI.GenerateFromMedia(ctx, clients.MediaRequest{MIME: c.MediaMIME, Data: data, Prompt: cardPrompt()})
-	if err != nil {
-		return nil, err
-	}
-	return ParseExtraction(raw, MethodCard, 0)
+	img := anthropic.NewBetaImageBlock(anthropic.BetaBase64ImageSourceParam{
+		Data:      base64.StdEncoding.EncodeToString(data),
+		MediaType: anthropic.BetaBase64ImageSourceMediaType(c.MediaMIME),
+	})
+	return s.extractFields(ctx, c, "captures.extract_card", MethodCard, 0, img, anthropic.NewBetaTextBlock(cardPrompt()))
 }
 
 // readVoice transcribes (unless a transcript already exists from an earlier
@@ -407,11 +416,14 @@ func (s *Service) readVoice(ctx context.Context, db *gorm.DB, c *models.Capture,
 		if err != nil {
 			return nil, ErrBlobMissing
 		}
-		raw, err := s.AI.GenerateFromMedia(ctx, clients.MediaRequest{MIME: c.MediaMIME, Data: data, Prompt: transcribePrompt()})
+		if s.STT == nil {
+			return nil, stt.ErrUnavailable
+		}
+		tr, err := s.STT.Transcribe(ctx, stt.Audio{MIME: c.MediaMIME, Data: data})
 		if err != nil {
 			return nil, err
 		}
-		if segs, err = ParseTranscript(raw); err != nil {
+		if segs, err = segmentsFromTranscript(tr); err != nil {
 			return nil, err
 		}
 		sb, _ := json.Marshal(segs)
@@ -424,11 +436,8 @@ func (s *Service) readVoice(ctx context.Context, db *gorm.DB, c *models.Capture,
 		}
 	}
 	_ = s.removeMedia(ctx, db, c.ID) // best effort here; the sweeper retries any failure
-	raw, err := s.AI.Complete(ctx, textPrompt(MethodVoice, transcriptLines(segs)))
-	if err != nil {
-		return nil, err
-	}
-	return ParseExtraction(raw, MethodVoice, maxStart(segs))
+	return s.extractFields(ctx, c, "captures.extract_voice", MethodVoice, maxStart(segs),
+		anthropic.NewBetaTextBlock(textPrompt(MethodVoice, transcriptLines(segs))))
 }
 
 // removeMedia deletes a capture's file and verifies it is gone before recording
@@ -648,7 +657,7 @@ func (s *Service) SetTranscript(db *gorm.DB, actor profiles.Actor, id uuid.UUID,
 	if err != nil {
 		return nil, err
 	}
-	if s.AI != nil && c.Status == StatusAIFailed && c.AIAttempts < maxAttempts {
+	if s.AIAvailable() && c.Status == StatusAIFailed && c.AIAttempts < maxAttempts {
 		res := clean(db).Model(&models.Capture{}).Where("id = ? AND status = ?", id, StatusAIFailed).
 			Updates(map[string]interface{}{"status": StatusProcessing, "updated_at": s.Now()})
 		if res.Error == nil && res.RowsAffected == 1 {

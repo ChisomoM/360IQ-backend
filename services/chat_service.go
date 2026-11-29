@@ -231,14 +231,19 @@ func (s *ChatService) GetDocumentContext(db *gorm.DB, actor *models.User, docume
 	// Generate summary and extract entities if we have text
 	if text != "" && len(text) > 50 {
 		// Call AI service to get summary and analysis
-		summary, err := s.aiService.Summarize(db.Statement.Context, text, doc.Title, doc.DocumentType)
+		aiCtx := db.Statement.Context
+		if aiCtx == nil {
+			aiCtx = context.Background()
+		}
+		aiActor := AIActor{TenantID: tenantID, UserID: &actor.ID}
+		summary, err := s.aiService.Summarize(aiCtx, aiActor, text, doc.Title, doc.DocumentType)
 		if err == nil && summary != nil {
 			details.Summary = summary.Summary
 			details.KeyPoints = summary.KeyPoints
 		}
 
 		// Get entities from analysis
-		analysis, err := s.aiService.Analyze(db.Statement.Context, text, doc.Title, doc.DocumentType)
+		analysis, err := s.aiService.Analyze(aiCtx, aiActor, text, doc.Title, doc.DocumentType)
 		if err == nil && analysis != nil {
 			details.Entities = EntityResult{
 				People:        analysis.Entities,

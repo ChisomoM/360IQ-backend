@@ -81,7 +81,7 @@ func newEnv(t *testing.T) *env {
 	}
 	e := &env{t: t, db: db, ai: &captures.FakeAI{}, store: captures.NewMemoryStore(), now: time.Now().UTC()}
 	e.admin, e.sales, e.other = mk(tenantA, "admin", true), mk(tenantA, "user", false), mk(tenantB, "admin", true)
-	e.svc = captures.NewService(e.ai, e.store)
+	e.svc = captures.NewService(e.ai, e.ai, e.store)
 	e.svc.Now = func() time.Time { return e.now }
 	e.ai.Media = func(req clients.MediaRequest) (string, error) {
 		if strings.HasPrefix(req.MIME, "image/") {
@@ -597,7 +597,7 @@ func TestExtractionFailureAfterTranscriptionKeepsTranscriptNotAudio(t *testing.T
 
 func TestAINotConfiguredPreservesCaptureAndAllowsManualFinish(t *testing.T) {
 	e := newEnv(t)
-	e.svc.AI = nil
+	e.svc.LLM = nil
 	n := e.note(e.sales, "Met Tendai Phiri of Copperbelt Foods, wants 5 freezers")
 	if n.Status != captures.StatusAIFailed || n.AIStatus != captures.AIUnavailable || n.AIError != "not_configured" {
 		t.Fatalf("%s %s %s", n.Status, n.AIStatus, n.AIError)
@@ -649,8 +649,8 @@ func TestAIFailureClassesAndNoContentInErrors(t *testing.T) {
 		t.Errorf("no speech: %s files=%d", v.AIError, e.store.Count())
 	}
 	e.ai.Media = func(clients.MediaRequest) (string, error) { return "", clients.ErrMediaUnsupported }
-	if c := e.card(e.sales); c.AIError != "unsupported_media" {
-		t.Errorf("unsupported: %s", c.AIError)
+	if c := e.card(e.sales); c.AIError != "provider_error" {
+		t.Errorf("a card the model could not read is a provider error: %s", c.AIError)
 	}
 }
 

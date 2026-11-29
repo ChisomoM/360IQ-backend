@@ -36,6 +36,12 @@ type Proposal struct {
 	DecidedAt *time.Time `json:"decided_at"`
 	Reason    string     `json:"reason"`     // reviewer's reason (required on deny)
 	ExpiresAt *time.Time `json:"expires_at"` // denied proposal content is purged after this; the fingerprint stays
+
+	// Added by Q3 (Wave 2).
+	Band     string     `json:"band"`                       // LOW | MEDIUM | HIGH, from proposals.Band at creation
+	EditedBy *uuid.UUID `json:"edited_by" gorm:"type:uuid"` // last reviewer who saved an edit
+	EditedAt *time.Time `json:"edited_at"`
+	PurgedAt *time.Time `json:"purged_at"` // set when denied content was cleared by proposals.Service.Purge
 }
 
 func (Proposal) TableName() string { return "proposals" }

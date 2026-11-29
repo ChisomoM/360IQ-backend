@@ -140,28 +140,26 @@ func (s *Service) RegisterHook(h ApprovalHook) {
 	s.Hooks[h.Type()] = h
 }
 
-var errNotImplemented = errors.New("not implemented")
-
 // Create validates and stores a proposal. Duplicates (same fingerprint and
 // still PROPOSED) merge evidence into the existing one. A fingerprint a person
 // denied returns ErrSuppressed.
 func (s *Service) Create(ctx context.Context, db *gorm.DB, tenantID string, in NewProposal) (*models.Proposal, error) {
-	return nil, errNotImplemented
+	return s.create(ctx, db, tenantID, in)
 }
 
 // SaveEdit stores the reviewer's edited version without deciding.
 func (s *Service) SaveEdit(db *gorm.DB, actor profiles.Actor, id uuid.UUID, edited json.RawMessage) error {
-	return errNotImplemented
+	return s.saveEdit(db, actor, id, edited)
 }
 
 // Approve applies the proposal through its hook and marks it APPROVED.
 func (s *Service) Approve(db *gorm.DB, actor profiles.Actor, id uuid.UUID, edited json.RawMessage, reason string) (*models.Proposal, error) {
-	return nil, errNotImplemented
+	return s.approve(db, actor, id, edited, reason)
 }
 
 // Deny marks the proposal DENIED with a required reason and suppresses its fingerprint.
 func (s *Service) Deny(db *gorm.DB, actor profiles.Actor, id uuid.UUID, reason string) (*models.Proposal, error) {
-	return nil, errNotImplemented
+	return s.deny(db, actor, id, reason)
 }
 
 // ListFilter selects proposals for the review inbox.
@@ -178,10 +176,10 @@ type ListFilter struct {
 
 // List returns proposals the actor may review.
 func (s *Service) List(db *gorm.DB, actor profiles.Actor, f ListFilter) ([]models.Proposal, int64, error) {
-	return nil, 0, errNotImplemented
+	return s.list(db, actor, f)
 }
 
 // Get returns one proposal the actor may review.
 func (s *Service) Get(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*models.Proposal, error) {
-	return nil, errNotImplemented
+	return s.get(db, actor, id)
 }

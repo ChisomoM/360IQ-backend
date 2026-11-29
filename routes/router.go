@@ -19,6 +19,7 @@ import (
 	"backend/modules/onboarding"
 	"backend/modules/captures"
 	"backend/modules/profiles"
+	"backend/modules/proposals"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
 	"backend/modules/workflows"
@@ -81,6 +82,7 @@ func (r *Router) Setup(
 	accountHandler accounts.Handler,
 	profilesHandler *profiles.Handler,
 	capturesHandler *captures.Handler,
+	proposalsHandler *proposals.Handler,
 ) {
 	// Global Middleware
 	r.Echo.Use(internalMiddleware.LoggerWithZap(r.Logger.Desugar()))
@@ -172,6 +174,7 @@ func (r *Router) Setup(
 	r.setupAccountRoutes(api, accountHandler)
 	r.setupProfileRoutes(api, profilesHandler)
 	r.setupCaptureRoutes(api, capturesHandler)
+	r.SetupProposalRoutes(api, proposalsHandler)
 
 	// RBAC Redesign Routes
 	r.setupRBACRoutes(api, rbacHandler, permissionHandler, userOverrideHandler, userDepartmentHandler, adminUserHandler, makerCheckerHandler)

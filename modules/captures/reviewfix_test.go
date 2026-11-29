@@ -148,7 +148,7 @@ func TestFailedRecordingCanBePlayedAndTranscribedByHand(t *testing.T) {
 	if _, err := e.svc.SetTranscript(e.db, e.other, c.ID, "x"); err == nil {
 		t.Error("another tenant cannot set a transcript")
 	}
-	e.svc.AI = nil
+	e.svc.LLM = nil
 	out, err := e.svc.SetTranscript(e.db, e.sales, c.ID, "Met Tendai Zulu\nNeeds 5 pumps")
 	if err != nil {
 		t.Fatal(err)
@@ -163,9 +163,9 @@ func TestVoiceUnavailableWithoutAudioProvider(t *testing.T) {
 	if !e.svc.VoiceAvailable() {
 		t.Error("fake AI with store is voice capable")
 	}
-	e.svc.AI = nil
+	e.svc.STT = nil
 	if e.svc.VoiceAvailable() {
-		t.Error("no AI means no voice")
+		t.Error("no transcriber means no voice")
 	}
 }
 

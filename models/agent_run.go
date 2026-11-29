@@ -29,6 +29,10 @@ type AgentRun struct {
 	StartedAt   *time.Time `json:"started_at"`
 	FinishedAt  *time.Time `json:"finished_at"`
 	CancelledBy *uuid.UUID `json:"cancelled_by" gorm:"type:uuid"`
+	// HeartbeatAt is set by the runner after every step; the reaper uses it to find stuck RUNNING runs.
+	HeartbeatAt *time.Time `json:"heartbeat_at" gorm:"index"`
+	// NextAttemptAt is set with WAITING: the earliest time the run may resume.
+	NextAttemptAt *time.Time `json:"next_attempt_at"`
 }
 
 // AgentStep is one persisted step of a run: a model turn or a tool call. Steps

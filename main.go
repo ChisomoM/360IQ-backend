@@ -5,6 +5,7 @@ import (
 	"log"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -14,9 +15,13 @@ import (
 	"backend/global"
 	"backend/handlers"
 	"backend/internal/llm"
+	"backend/internal/stt"
 	"backend/modules/accounts"
+	"backend/modules/agents"
 	"backend/modules/captures"
+	"backend/modules/docknow"
 	"backend/modules/profiles"
+	"backend/modules/proposals"
 	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
@@ -130,23 +135,37 @@ func main() {
 	accountHandler := accounts.NewHandler(accountService)
 	profilesHandler := profiles.NewHandler()
 
-	// CaptureIQ: leads from a form, a card photo, a voice debrief or a note.
-	// Unlike the document AI above, this uses only providers whose key is set in
-	// the environment, so with none set captures are kept and finished by hand.
-	var captureAI captures.AI
-	if ai := clients.NewCaptureAI(clients.AIConfig{
-		Provider: cfg.AIProvider, GeminiKey: cfg.GeminiApiKey, ClaudeKey: cfg.ClaudeApiKey,
-		GeminiModel: selectGeminiModel(cfg), ClaudeModel: "claude-sonnet-4-6",
-	}); ai != nil {
-		captureAI = ai
+	// Claude provider port (internal/llm): one client for every AI feature, with
+	// the cost ledger, the price table and the model roles. With no key set,
+	// calls fail with a not_configured error and features degrade to manual work.
+	roles := llm.RolesFromEnv(os.Getenv)
+	llmClient := llm.NewAnthropic(llm.AnthropicConfig{
+		APIKey:     cfg.ClaudeApiKey,
+		BaseURL:    cfg.ClaudeBaseURL,
+		Timeout:    time.Duration(intOr(cfg.ClaudeTimeoutSecs, 90)) * time.Second,
+		MaxRetries: intOr(cfg.ClaudeMaxRetries, 2),
+	}, llm.NewDBLedger(db.GetDB(), sugar), llm.NewStaticPrices(sugar), roles)
+	if llmClient.Configured() {
+		sugar.Infof("Claude configured (loop=%s extract=%s classify=%s)", roles.Loop, roles.Extract, roles.Classify)
 	} else {
-		sugar.Warn("CaptureIQ: no AI provider key configured; captures will be kept for manual review")
+		sugar.Warn("CLAUDE_API_KEY not set: AI features are unavailable and captures are kept for manual review")
 	}
+
+	// Speech-to-text: self-hosted Whisper. Pass an untyped nil when not configured
+	// so captures sees "no transcriber" rather than a nil pointer in an interface.
+	var transcriber stt.Transcriber
+	if cfg.WhisperBaseURL != "" {
+		transcriber = stt.NewWhisper(stt.WhisperConfig{BaseURL: cfg.WhisperBaseURL, Model: cfg.WhisperModel, APIKey: cfg.WhisperAPIKey})
+	} else {
+		sugar.Warn("WHISPER_BASE_URL not set: voice captures are unavailable")
+	}
+
+	// CaptureIQ: leads from a form, a card photo, a voice debrief or a note.
 	var captureBlobs captures.BlobStore
 	if minioClient != nil && cfg.MinioBucket != "" {
 		captureBlobs = &captures.MinioStore{Client: minioClient, Bucket: cfg.MinioBucket}
 	}
-	captureService := captures.NewService(captureAI, captureBlobs)
+	captureService := captures.NewService(llmClient, transcriber, captureBlobs)
 	// several environments may share one bucket: CAPTURE_BLOB_PREFIX (for example "uat/") keeps their files, and the orphan sweep, apart
 	captureService.KeyPrefix = os.Getenv("CAPTURE_BLOB_PREFIX")
 	capturesHandler := captures.NewHandler(captureService)
@@ -165,24 +184,36 @@ func main() {
 	tenantService := services.NewTenantService(cfg, sugar)
 	iq360AdminService := services.NewIQ360AdminService(cfg, sugar)
 	tenantHandler := handlers.NewTenantHandler(tenantService, iq360AdminService, uploadService, cfg.MinioMetaBucket)
-	// API keys come only from configuration; a missing key makes calls fail with ErrNotConfigured.
-	// Claude goes first unless AI_PROVIDER=gemini. AI_MODEL only applies to Gemini;
-	// Claude always uses its own default model.
-	claudeModel := "claude-sonnet-4-6"
-	geminiModel := selectGeminiModel(cfg)
-
-	claudeClient := clients.NewClaudeClient(cfg.ClaudeApiKey, claudeModel)
-	geminiClient := clients.NewGeminiClient(cfg.GeminiApiKey, geminiModel)
-	var primary, secondary services.AIClient = claudeClient, geminiClient
-	primaryName, secondaryName := "claude/"+claudeModel, "gemini/"+geminiModel
-	if strings.EqualFold(cfg.AIProvider, "gemini") {
-		primary, secondary = secondary, primary
-		primaryName, secondaryName = secondaryName, primaryName
-	}
-	aiService := services.NewAIService(services.NewFallbackClient(primary, secondary))
-	sugar.Infof("AI service initialised (primary=%s fallback=%s)", primaryName, secondaryName)
+	aiService := services.NewAIService(llmClient, roles)
 	extractionService := services.NewExtractionService(minioClient, cfg)
 	aiHandler := handlers.NewAIHandler(documentService, extractionService, aiService)
+
+	// Document knowledge: stored page text, full-text search, access-checked reads.
+	var docFiles docknow.FileReader
+	if minioClient != nil {
+		docFiles = docknow.NewMinioReader(minioClient)
+	}
+	docknowService := &docknow.Service{LLM: llmClient, Models: roles, Extractor: extractionService, Files: docFiles}
+
+	// Proposals: AI suggestions that a person edits, approves or denies.
+	proposalService := &proposals.Service{
+		Sources: []proposals.SourceText{proposals.SourcesByKind{
+			proposals.EvidenceWeb:      proposals.StepSource{},
+			proposals.EvidenceDocument: docknowService,
+		}},
+		HasPermission:   proposals.CheckPermission,
+		DeniedRetention: proposals.DefaultDeniedRetention,
+	}
+	proposalsHandler := proposals.NewHandler(proposalService)
+
+	// Agent runtime: durable runs on River. Definitions are registered by features (Wave 3).
+	agentEngine := &agents.Engine{
+		Registry:      agents.NewRegistry(),
+		LLM:           llmClient,
+		Models:        roles,
+		Proposals:     proposalService,
+		HasPermission: proposals.CheckPermission,
+	}
 
 	signatureService := services.NewSignatureService(emailService)
 	signatureHandler := handlers.NewSignatureHandler(signatureService)
@@ -256,6 +287,16 @@ func main() {
 	if err := llm.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run AI ledger migrations: %v", err)
 	}
+	// Agent runs and steps, plus River's own tables. Must run before GrantAppRole.
+	if err := agents.Migrate(context.Background(), migrationDB, ""); err != nil {
+		sugar.Fatalf("Failed to run agent runtime migrations: %v", err)
+	}
+	if err := proposals.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run proposals migrations: %v", err)
+	}
+	if err := docknow.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run document knowledge migrations: %v", err)
+	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
 		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
@@ -311,35 +352,45 @@ func main() {
 		accountHandler,
 		profilesHandler,
 		capturesHandler,
+		proposalsHandler,
 	)
+
+	// Background work runs on River: agent runs, the reaper and periodic sweeps.
+	if err := agentEngine.OpenQueue(context.Background(), db.GetDB(), agents.QueueConfig{}); err != nil {
+		sugar.Fatalf("Failed to open the agent queue: %v", err)
+	}
+	// Files of finished captures are deleted by this sweep (failed deletes are retried)
+	// and files whose capture row never appeared are cleaned up. Recordings awaiting a
+	// transcript are kept.
+	if err := agentEngine.Periodic("captures.media_sweep", 10*time.Minute, func(ctx context.Context) error {
+		if removed, failed := captureService.PurgeDueMedia(db.GetDB()); removed+failed > 0 {
+			sugar.Infof("CaptureIQ media sweep: removed=%d failed=%d", removed, failed)
+		}
+		if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
+			sugar.Infof("CaptureIQ orphan files removed: %d", n)
+		}
+		return nil
+	}); err != nil {
+		sugar.Fatalf("Failed to register the media sweep: %v", err)
+	}
+	// Denied proposals lose their content after the retention period; the fingerprint stays.
+	if err := agentEngine.Periodic("proposals.purge_denied", 6*time.Hour, func(ctx context.Context) error {
+		n, err := proposalService.Purge(ctx, db.GetDB())
+		if n > 0 {
+			sugar.Infof("Proposals purged: %d", n)
+		}
+		return err
+	}); err != nil {
+		sugar.Fatalf("Failed to register the proposals purge: %v", err)
+	}
+	if err := agentEngine.StartWorkers(context.Background()); err != nil {
+		sugar.Fatalf("Failed to start agent workers: %v", err)
+	}
 
 	// Graceful shutdown
 	go func() {
 		if err := e.Start(":" + cfg.Port); err != nil {
 			sugar.Errorf("Server failed to start: %v", err)
-		}
-	}()
-
-	// Files of finished captures are deleted by this sweep (failed deletes are retried)
-	// and files whose capture row never appeared are cleaned up. Recordings awaiting a
-	// transcript are kept.
-	sweepCtx, stopSweep := context.WithCancel(context.Background())
-	defer stopSweep()
-	go func() {
-		t := time.NewTicker(10 * time.Minute)
-		defer t.Stop()
-		for {
-			if removed, failed := captureService.PurgeDueMedia(db.GetDB()); removed+failed > 0 {
-				sugar.Infof("CaptureIQ media sweep: removed=%d failed=%d", removed, failed)
-			}
-			if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
-				sugar.Infof("CaptureIQ orphan files removed: %d", n)
-			}
-			select {
-			case <-sweepCtx.Done():
-				return
-			case <-t.C:
-			}
 		}
 	}()
 
@@ -353,14 +404,20 @@ func main() {
 	if err := e.Shutdown(ctx); err != nil {
 		sugar.Errorf("Server forced to shutdown: %v", err)
 	}
+	// Let running agent jobs finish (or be cancelled) before the pool closes.
+	workerCtx, cancelWorkers := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancelWorkers()
+	if err := agentEngine.StopWorkers(workerCtx); err != nil {
+		sugar.Errorf("Agent workers did not stop cleanly: %v", err)
+	}
 
 	sugar.Info("Server exited")
 }
 
-// selectGeminiModel is the Gemini model: AI_MODEL when the provider is Gemini, else the default.
-func selectGeminiModel(cfg *config.Config) string {
-	if cfg.AIModel != "" && strings.EqualFold(cfg.AIProvider, "gemini") {
-		return cfg.AIModel
+// intOr parses an integer setting, returning def when it is empty or invalid.
+func intOr(s string, def int) int {
+	if n, err := strconv.Atoi(strings.TrimSpace(s)); err == nil {
+		return n
 	}
-	return "gemini-2.5-flash"
+	return def
 }
