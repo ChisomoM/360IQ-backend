@@ -29,6 +29,7 @@ type CurrentState struct {
 	Status     string  // StatusConfirmed or StatusAISuggested (when HasValue)
 	Confidence float64 // 0..1
 	Cleared    bool    // a user deliberately emptied the field
+	Legacy     bool    // the value has no provenance row (written before provenance existed)
 }
 
 // Incoming describes a value being offered for a field.

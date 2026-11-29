@@ -325,3 +325,128 @@ func TestOldWritesGoThroughProfilesMatchingProvenanceAndAudit(t *testing.T) {
 		t.Error("the edit must be audited")
 	}
 }
+
+// N9: the tracked and untracked columns are written in one transaction.
+func TestCreateAccountWithOverflowingRevenueLeavesNoCompany(t *testing.T) {
+	e := setup(t)
+	code, body := e.call(t, e.h.CreateAccount, "POST", "", `{"name":"Overflow Ltd","website":"https://overflow.example.com","annual_revenue":1e20}`, e.admin)
+	if code < 400 {
+		t.Fatalf("an out-of-range revenue must be refused, got %d %s", code, body)
+	}
+	if n := countRows(t, e.db, &models.Account{}, "name = ?", "Overflow Ltd"); n != 0 {
+		t.Fatalf("a failed create must leave no company, found %d", n)
+	}
+	if n := countRows(t, e.db, &models.ProfileFieldValue{}, "value = ?", "Overflow Ltd"); n != 0 {
+		t.Fatalf("nor provenance rows, found %d", n)
+	}
+}
+
+func TestUpdateAccountFailureKeepsTrackedColumns(t *testing.T) {
+	e := setup(t)
+	accountID, _ := e.makeAccountAndContact(t)
+	code, _ := e.call(t, e.h.UpdateAccount, "PUT", "", `{"name":"Renamed Ltd","website":"https://mukuba.example.com","annual_revenue":1e20}`, e.admin, accountID)
+	if code < 400 {
+		t.Fatalf("want a refusal, got %d", code)
+	}
+	var acc models.Account
+	e.db.First(&acc, "id = ?", accountID)
+	if acc.Name != "Mukuba Copper Ltd" {
+		t.Fatalf("the rename must be rolled back with the failed revenue: %q", acc.Name)
+	}
+}
+
+func TestCreateContactWithBadMobileLeavesNoPerson(t *testing.T) {
+	e := setup(t)
+	accountID, _ := e.makeAccountAndContact(t)
+	code, body := e.call(t, e.h.CreateContact, "POST", "", `{"first_name":"Chanda","last_name":"Zulu","email":"chanda@mukuba.example.com","mobile":"tbc"}`, e.admin, accountID)
+	if code < 400 {
+		t.Fatalf("a mobile that is not a number is refused: %d %s", code, body)
+	}
+	if n := countRows(t, e.db, &models.Contact{}, "first_name = ?", "Chanda"); n != 0 {
+		t.Fatalf("no person may be left behind, found %d", n)
+	}
+}
+
+func TestUnchangedJunkValueDoesNotBlockAnEdit(t *testing.T) {
+	e := setup(t)
+	accountID, contactID := e.makeAccountAndContact(t)
+	e.db.Model(&models.Contact{}).Where("id = ?", contactID).Updates(map[string]interface{}{"mobile": "tbc", "phone": "n/a"})
+	e.db.Model(&models.Account{}).Where("id = ?", accountID).Updates(map[string]interface{}{"phone": "tbc"})
+
+	code, body := e.call(t, e.h.UpdateContact, "PUT", "", `{"first_name":"Bwalya","last_name":"Mwansa","job_title":"Director","email":"bwalya.private@mukuba.example.com","phone":"n/a","mobile":"tbc"}`, e.admin, contactID)
+	if code != http.StatusOK {
+		t.Fatalf("an unchanged junk mobile/phone must not block the edit: %d %s", code, body)
+	}
+	var c models.Contact
+	e.db.First(&c, "id = ?", contactID)
+	if c.JobTitle != "Director" || c.Mobile != "tbc" {
+		t.Fatalf("title saved, junk left as it was: %+v", c)
+	}
+	code, body = e.call(t, e.h.UpdateAccount, "PUT", "", `{"name":"Mukuba Copper Ltd","website":"https://mukuba.example.com","phone":"tbc","industry":"Mining"}`, e.admin, accountID)
+	if code != http.StatusOK {
+		t.Fatalf("account with an unchanged junk phone: %d %s", code, body)
+	}
+	// a changed junk value is still refused
+	code, _ = e.call(t, e.h.UpdateContact, "PUT", "", `{"first_name":"Bwalya","last_name":"Mwansa","email":"bwalya.private@mukuba.example.com","mobile":"call me"}`, e.admin, contactID)
+	if code < 400 {
+		t.Fatalf("a new junk mobile is refused, got %d", code)
+	}
+}
+
+func TestStrongMatchOnCreateSaysSoAndKeepsTheExtraValues(t *testing.T) {
+	e := setup(t)
+	accountID, _ := e.makeAccountAndContact(t)
+	// the existing company already has an owner; the create names someone else
+	e.db.Model(&models.Account{}).Where("id = ?", accountID).Update("owner_id", e.admin.ID)
+	owner := e.limited
+	payload := `{"name":"Mukuba Copper","website":"https://mukuba.example.com","strategic_tier":"GOLD","status":"INACTIVE","annual_revenue":5000000,"employee_count":120,"sub_sector":"Smelting","tags":["vip"],"owner_id":"` + owner.ID.String() + `"}`
+	code, body := e.call(t, e.h.CreateAccount, "POST", "", payload, e.admin)
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("linked: %d %s", code, body)
+	}
+	d := data(t, body)
+	if d["id"] != accountID || d["linked_existing"] != true {
+		t.Fatalf("the answer must say it linked to the existing company: %s", body)
+	}
+	var acc models.Account
+	e.db.First(&acc, "id = ?", accountID)
+	if acc.AnnualRevenue != 5000000 || acc.EmployeeCount != 120 || acc.SubSector != "Smelting" || !strings.Contains(acc.Tags, "vip") {
+		t.Fatalf("empty columns of the existing company are filled from what was typed: %+v", acc)
+	}
+	if acc.OwnerID == nil || *acc.OwnerID != e.admin.ID {
+		t.Fatalf("an existing owner is not replaced: %v", acc.OwnerID)
+	}
+	na, _ := d["not_applied"].([]interface{})
+	got := map[string]bool{}
+	for _, v := range na {
+		got[v.(string)] = true
+	}
+	if !got["strategic_tier"] || !got["status"] || !got["owner_id"] {
+		t.Fatalf("what was not applied is listed, so nothing is dropped silently: %s", body)
+	}
+	if n := countRows(t, e.db, &models.Account{}, "tenant_id = ?", tenant); n != 1 {
+		t.Fatalf("no second company: %d", n)
+	}
+}
+
+func TestStrongMatchOnContactCreateSaysSo(t *testing.T) {
+	e := setup(t)
+	accountID, contactID := e.makeAccountAndContact(t)
+	code, body := e.call(t, e.h.CreateContact, "POST", "", `{"first_name":"Bwalya","last_name":"Mwansa","email":"bwalya.private@mukuba.example.com","mobile":"0966111222","status":"INACTIVE","is_primary":true}`, e.admin, accountID)
+	if code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("linked: %d %s", code, body)
+	}
+	d := data(t, body)
+	if d["id"] != contactID || d["linked_existing"] != true {
+		t.Fatalf("must say it linked to the existing person: %s", body)
+	}
+	var c models.Contact
+	e.db.First(&c, "id = ?", contactID)
+	if c.Mobile != "0966111222" {
+		t.Fatalf("an empty mobile is filled in on the existing person: %+v", c)
+	}
+	na, _ := d["not_applied"].([]interface{})
+	if len(na) == 0 {
+		t.Fatalf("status was not applied and must be reported: %s", body)
+	}
+}
