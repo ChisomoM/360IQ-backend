@@ -324,7 +324,6 @@ func SeedRBACRedesign(db *gorm.DB, tenantID string, cfg *config.Config, logger *
 				return err
 			}
 		} else {
-			// Update existing user to super_admin role
 			if err := db.Model(&superAdminUser).Update("role_slug", "super_admin").Error; err != nil {
 				return err
 			}
