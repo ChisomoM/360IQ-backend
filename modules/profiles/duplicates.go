@@ -96,14 +96,21 @@ func ResolvePossibleDuplicate(db *gorm.DB, actor Actor, id uuid.UUID, action str
 	if actor.Masked() {
 		return fmt.Errorf("%w: not allowed", ErrInvalid)
 	}
-	var row models.PossibleDuplicate
-	if err := clean(db).Where("tenant_id = ? AND id = ? AND status = ?", actor.TenantID, id, "OPEN").First(&row).Error; err != nil {
-		return ErrNotFound
+	if action != "dismiss" && action != "merge" {
+		return invalid("unknown action")
 	}
-	resolution := "DISMISSED"
-	switch action {
-	case "dismiss":
-	case "merge":
+	return inTx(db, actor.TenantID, lockBoth, func(tx *gorm.DB) error {
+		var row models.PossibleDuplicate
+		if err := lockForUpdate(clean(tx)).Where("tenant_id = ? AND id = ? AND status = ?", actor.TenantID, id, "OPEN").First(&row).Error; err != nil {
+			return ErrNotFound
+		}
+		now := time.Now()
+		u := actor.UserID
+		closed := map[string]interface{}{"status": "RESOLVED", "resolved_by": &u, "resolved_at": now}
+		if action == "dismiss" {
+			closed["resolution"] = "DISMISSED"
+			return clean(tx).Model(&row).Updates(closed).Error
+		}
 		if survivorID == nil || (*survivorID != row.RecordID && *survivorID != row.OtherID) {
 			return invalid("choose which of the two records to keep")
 		}
@@ -113,18 +120,17 @@ func ResolvePossibleDuplicate(db *gorm.DB, actor Actor, id uuid.UUID, action str
 		}
 		var err error
 		if row.EntityType == EntityPerson {
-			_, err = MergePeople(db, actor, *survivorID, merged)
+			_, err = MergePeople(tx, actor, *survivorID, merged)
 		} else {
-			_, err = MergeCompanies(db, actor, *survivorID, merged)
+			_, err = MergeCompanies(tx, actor, *survivorID, merged)
 		}
 		if err != nil {
 			return err
 		}
-		resolution = "MERGED"
-	default:
-		return invalid("unknown action")
-	}
-	now := time.Now()
-	u := actor.UserID
-	return clean(db).Model(&row).Updates(map[string]interface{}{"status": "RESOLVED", "resolution": resolution, "resolved_by": &u, "resolved_at": now}).Error
+		// this pair and any other open pair with the merged record are done: that record is gone
+		closed["resolution"] = "MERGED"
+		return clean(tx).Model(&models.PossibleDuplicate{}).
+			Where("tenant_id = ? AND status = ? AND entity_type = ? AND (id = ? OR record_id = ? OR other_id = ?)", actor.TenantID, "OPEN", row.EntityType, row.ID, merged, merged).
+			Updates(closed).Error
+	})
 }

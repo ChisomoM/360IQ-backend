@@ -87,6 +87,7 @@ var sensitiveFields = map[string]SensitiveFieldKind{
 	"email":            SensitiveEmail,
 	"normalized_email": SensitiveEmail,
 	"normalized_phone": SensitivePhone,
+	"normalized_mobile": SensitivePhone,
 	"phone":            SensitivePhone,
 	"mobile":           SensitivePhone,
 	"linkedin_url":     SensitiveText,

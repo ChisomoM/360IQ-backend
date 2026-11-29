@@ -742,7 +742,7 @@ func recordLegacyLinkTitle(tx *gorm.DB, actor Actor, l *models.PersonCompanyLink
 // phone another person already has, unless the editor confirmed it. Viewers who
 // may not see contact details are not checked: the answer would reveal them.
 func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, vals []FieldInput, confirmed bool) error {
-	if confirmed || actor.Masked() {
+	if confirmed {
 		return nil
 	}
 	email, phone, touched := c.Email, c.Phone, false
@@ -756,6 +756,10 @@ func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, val
 	}
 	if !touched {
 		return nil
+	}
+	if actor.Masked() {
+		// the answer would reveal hidden details, so the pair is queued for someone who may see them
+		return queueDetailDuplicates(tx, actor, EntityPerson, c.ID, PersonMatchInput{FirstName: c.FirstName, LastName: c.LastName, Email: email, Phone: phone}, CompanyMatchInput{})
 	}
 	m, err := MatchPerson(tx, actor.TenantID, PersonMatchInput{FirstName: c.FirstName, LastName: c.LastName, Email: email, Phone: phone, ExcludeID: &c.ID})
 	if err != nil {
