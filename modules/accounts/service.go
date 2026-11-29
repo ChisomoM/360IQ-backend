@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
@@ -291,6 +292,19 @@ type DuplicateError struct {
 
 func (e *DuplicateError) Error() string { return "this " + e.Entity + " looks like an existing record" }
 
+// withRetry runs fn in one transaction and runs it again when Postgres reports a
+// deadlock. The ProfileIQ calls inside it are nested, so they do not retry on their own.
+func withRetry(db *gorm.DB, fn func(tx *gorm.DB) error) error {
+	var err error
+	for attempt := 0; attempt < 4; attempt++ {
+		if err = db.Transaction(fn); !profiles.IsDeadlock(err) {
+			return err
+		}
+		time.Sleep(time.Duration(15*(attempt+1)) * time.Millisecond)
+	}
+	return err
+}
+
 func parseOptionalID(v *string, name string) (*uuid.UUID, error) {
 	if v == nil || *v == "" {
 		return nil, nil
@@ -323,46 +337,137 @@ func (s *service) CreateAccount(db *gorm.DB, actor profiles.Actor, tenantID stri
 	}
 	actor.TenantID = tenantID
 
-	res, err := profiles.CreateCompany(db, actor, profiles.CompanyInput{
-		Name: req.Name, LegalName: req.LegalName, Website: req.Website, Industry: req.Industry, LifecycleStage: req.LifecycleStage,
-		Address: req.Address, District: req.District, Province: req.Province, Country: req.Country,
-		Phone: req.Phone, Email: req.Email, Notes: req.Notes, RegistrationNumber: req.RegistrationNumber, TaxNumber: req.TaxNumber,
-		ParentID: parentID,
-	}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
+	// The tracked columns (ProfileIQ) and the untracked ones (tier, revenue, tags,
+	// status, owner) go in one transaction: a failure in either leaves no company behind.
+	var res *profiles.CreateResult
+	var notApplied []string
+	err = withRetry(db, func(tx *gorm.DB) error {
+		var err error
+		res, err = profiles.CreateCompany(tx, actor, profiles.CompanyInput{
+			Name: req.Name, LegalName: req.LegalName, Website: req.Website, Industry: req.Industry, LifecycleStage: req.LifecycleStage,
+			Address: req.Address, District: req.District, Province: req.Province, Country: req.Country,
+			Phone: req.Phone, Email: req.Email, Notes: req.Notes, RegistrationNumber: req.RegistrationNumber, TaxNumber: req.TaxNumber,
+			ParentID: parentID,
+		}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
+		if err != nil {
+			return err
+		}
+		fresh := tx.Session(&gorm.Session{NewDB: true})
+		switch res.Outcome {
+		case profiles.OutcomePossible:
+			return &DuplicateError{Entity: "company", Match: res.Match}
+		case profiles.OutcomeCreated:
+			tagsJSON := "[]"
+			if len(req.Tags) > 0 {
+				if b, err := json.Marshal(req.Tags); err == nil {
+					tagsJSON = string(b)
+				}
+			}
+			status, tier := req.Status, req.StrategicTier
+			if status == "" {
+				status = "ACTIVE"
+			}
+			if tier == "" {
+				tier = "BRONZE"
+			}
+			return fresh.Model(&models.Account{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).Updates(map[string]interface{}{
+				"sub_sector": req.SubSector, "employee_count": req.EmployeeCount, "annual_revenue": req.AnnualRevenue,
+				"strategic_tier": tier, "is_strategic_account": req.IsStrategicAccount, "owner_id": ownerID, "tags": tagsJSON, "status": status,
+			}).Error
+		default: // linked to an existing company
+			var err error
+			notApplied, err = fillExistingAccount(fresh, tenantID, res.ID, req, ownerID)
+			return err
+		}
+	})
 	if err != nil {
 		return nil, err
-	}
-	if res.Outcome == profiles.OutcomePossible {
-		return nil, &DuplicateError{Entity: "company", Match: res.Match}
-	}
-
-	if res.Outcome == profiles.OutcomeCreated {
-		tagsJSON := "[]"
-		if len(req.Tags) > 0 {
-			if b, err := json.Marshal(req.Tags); err == nil {
-				tagsJSON = string(b)
-			}
-		}
-		status, tier := req.Status, req.StrategicTier
-		if status == "" {
-			status = "ACTIVE"
-		}
-		if tier == "" {
-			tier = "BRONZE"
-		}
-		if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).Updates(map[string]interface{}{
-			"sub_sector": req.SubSector, "employee_count": req.EmployeeCount, "annual_revenue": req.AnnualRevenue,
-			"strategic_tier": tier, "is_strategic_account": req.IsStrategicAccount, "owner_id": ownerID, "tags": tagsJSON, "status": status,
-		}).Error; err != nil {
-			return nil, err
-		}
 	}
 
 	account := &models.Account{}
 	if err := db.Preload("Owner").Preload("ParentAccount").First(account, "id = ?", res.ID).Error; err != nil {
 		return nil, err
 	}
-	return mapToAccountDTO(account), nil
+	dto := mapToAccountDTO(account)
+	if res.Outcome == profiles.OutcomeLinked {
+		dto.LinkedExisting, dto.NotApplied = true, notApplied
+	}
+	return dto, nil
+}
+
+// fillExistingAccount applies what was typed to a company the create matched: the
+// columns ProfileIQ does not track are filled only where the company has nothing
+// yet, and every typed value that was not saved is returned so the screen can say so.
+func fillExistingAccount(tx *gorm.DB, tenantID string, id uuid.UUID, req CreateAccountRequest, ownerID *uuid.UUID) ([]string, error) {
+	var acc models.Account
+	if err := tx.Where("tenant_id = ? AND id = ?", tenantID, id).First(&acc).Error; err != nil {
+		return nil, err
+	}
+	upd := map[string]interface{}{}
+	var skipped []string
+	if v := strings.TrimSpace(req.SubSector); v != "" {
+		if acc.SubSector == "" {
+			upd["sub_sector"] = v
+		} else if acc.SubSector != v {
+			skipped = append(skipped, "sub_sector")
+		}
+	}
+	if req.EmployeeCount != 0 {
+		if acc.EmployeeCount == 0 {
+			upd["employee_count"] = req.EmployeeCount
+		} else if acc.EmployeeCount != req.EmployeeCount {
+			skipped = append(skipped, "employee_count")
+		}
+	}
+	if req.AnnualRevenue != 0 {
+		if acc.AnnualRevenue == 0 {
+			upd["annual_revenue"] = req.AnnualRevenue
+		} else if acc.AnnualRevenue != req.AnnualRevenue {
+			skipped = append(skipped, "annual_revenue")
+		}
+	}
+	if ownerID != nil {
+		if acc.OwnerID == nil {
+			upd["owner_id"] = *ownerID
+		} else if *acc.OwnerID != *ownerID {
+			skipped = append(skipped, "owner_id")
+		}
+	}
+	if req.IsStrategicAccount && !acc.IsStrategicAccount {
+		upd["is_strategic_account"] = true
+	}
+	if len(req.Tags) > 0 {
+		have := []string{}
+		_ = json.Unmarshal([]byte(acc.Tags), &have)
+		seen := map[string]bool{}
+		for _, t := range have {
+			seen[strings.ToLower(t)] = true
+		}
+		added := false
+		for _, t := range req.Tags {
+			if t = strings.TrimSpace(t); t != "" && !seen[strings.ToLower(t)] {
+				have, added = append(have, t), true
+				seen[strings.ToLower(t)] = true
+			}
+		}
+		if added {
+			b, _ := json.Marshal(have)
+			upd["tags"] = string(b)
+		}
+	}
+	// tier and status always have a value, so a different one is never taken over silently
+	if req.StrategicTier != "" && req.StrategicTier != acc.StrategicTier {
+		skipped = append(skipped, "strategic_tier")
+	}
+	if req.Status != "" && req.Status != acc.Status {
+		skipped = append(skipped, "status")
+	}
+	if len(upd) > 0 {
+		if err := tx.Model(&models.Account{}).Where("tenant_id = ? AND id = ?", tenantID, id).Updates(upd).Error; err != nil {
+			return nil, err
+		}
+	}
+	return skipped, nil
 }
 
 func (s *service) GetAccount(db *gorm.DB, id string) (*AccountDTO, error) {
@@ -466,13 +571,6 @@ func (s *service) UpdateAccount(db *gorm.DB, actor profiles.Actor, id string, re
 	if parentID != nil {
 		parent = parentID.String()
 	}
-	if _, err := profiles.UpdateCompany(db, actor, account.ID, profiles.UpdateCompanyInput{
-		Fields: fields, ParentID: &parent, ConfirmDuplicate: req.ConfirmCreate,
-		Source: profiles.SourceInput{Type: profiles.SourceManual},
-	}); err != nil {
-		return nil, err
-	}
-
 	tagsJSON := "[]"
 	if len(req.Tags) > 0 {
 		if b, err := json.Marshal(req.Tags); err == nil {
@@ -489,7 +587,17 @@ func (s *service) UpdateAccount(db *gorm.DB, actor profiles.Actor, id string, re
 	if req.Status != "" {
 		upd["status"] = req.Status
 	}
-	if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).Where("tenant_id = ? AND id = ?", account.TenantID, account.ID).Updates(upd).Error; err != nil {
+	// the tracked and the untracked columns are saved together or not at all
+	err = withRetry(db, func(tx *gorm.DB) error {
+		if _, err := profiles.UpdateCompany(tx, actor, account.ID, profiles.UpdateCompanyInput{
+			Fields: fields, ParentID: &parent, ConfirmDuplicate: req.ConfirmCreate,
+			Source: profiles.SourceInput{Type: profiles.SourceManual},
+		}); err != nil {
+			return err
+		}
+		return tx.Session(&gorm.Session{NewDB: true}).Model(&models.Account{}).Where("tenant_id = ? AND id = ?", account.TenantID, account.ID).Updates(upd).Error
+	})
+	if err != nil {
 		return nil, err
 	}
 
@@ -507,7 +615,7 @@ func (s *service) DeleteAccount(db *gorm.DB, id string) error {
 	if err != nil {
 		return fmt.Errorf("invalid account id: %w", err)
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
+	return withRetry(db, func(tx *gorm.DB) error {
 		var acc models.Account
 		if err := tx.First(&acc, "id = ?", uid).Error; err != nil {
 			return err
@@ -543,42 +651,63 @@ func (s *service) CreateContact(db *gorm.DB, actor profiles.Actor, tenantID stri
 	}
 	actor.TenantID = tenantID
 
-	res, err := profiles.CreatePerson(db, actor, profiles.PersonInput{
-		FirstName: req.FirstName, LastName: req.LastName, Title: req.JobTitle, Department: req.Department,
-		Seniority: req.Seniority, BuyingRole: req.BuyingRole, Email: req.Email, Phone: req.Phone,
-		LinkedInURL: req.LinkedInURL, Notes: req.Notes, CompanyID: &accUID,
-	}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
-	if err != nil {
-		return nil, err
-	}
-	if res.Outcome == profiles.OutcomePossible {
-		return nil, &DuplicateError{Entity: "person", Match: res.Match}
-	}
-
-	if res.Outcome == profiles.OutcomeCreated {
-		if strings.TrimSpace(req.Mobile) != "" {
-			if _, err := profiles.UpdatePerson(db, actor, res.ID, profiles.UpdatePersonInput{Fields: map[string]string{"mobile": req.Mobile}, Source: profiles.SourceInput{Type: profiles.SourceManual}}); err != nil {
-				return nil, err
+	// The tracked fields (mobile included) and the untracked columns are written in one
+	// transaction, so a bad value cannot leave a half-saved person behind.
+	var res *profiles.CreateResult
+	var notApplied []string
+	err = withRetry(db, func(tx *gorm.DB) error {
+		var err error
+		res, err = profiles.CreatePerson(tx, actor, profiles.PersonInput{
+			FirstName: req.FirstName, LastName: req.LastName, Title: req.JobTitle, Department: req.Department,
+			Seniority: req.Seniority, BuyingRole: req.BuyingRole, Email: req.Email, Phone: req.Phone, Mobile: req.Mobile,
+			LinkedInURL: req.LinkedInURL, Notes: req.Notes, CompanyID: &accUID,
+		}, profiles.CreateOptions{ConfirmCreate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual}})
+		if err != nil {
+			return err
+		}
+		fresh := tx.Session(&gorm.Session{NewDB: true})
+		switch res.Outcome {
+		case profiles.OutcomePossible:
+			return &DuplicateError{Entity: "person", Match: res.Match}
+		case profiles.OutcomeCreated:
+			status := req.Status
+			if status == "" {
+				status = "ACTIVE"
+			}
+			if err := fresh.Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).
+				Updates(map[string]interface{}{"is_primary": req.IsPrimary, "status": status}).Error; err != nil {
+				return err
+			}
+			if req.IsPrimary {
+				return fresh.Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", tenantID, accUID, res.ID).Update("is_primary", false).Error
+			}
+		default: // linked to an existing person: their status and primary flag stay as they are
+			var existing models.Contact
+			if err := fresh.Where("tenant_id = ? AND id = ?", tenantID, res.ID).First(&existing).Error; err != nil {
+				return err
+			}
+			if req.Status != "" && req.Status != existing.Status {
+				notApplied = append(notApplied, "status")
+			}
+			if req.IsPrimary && !existing.IsPrimary {
+				notApplied = append(notApplied, "is_primary")
 			}
 		}
-		status := req.Status
-		if status == "" {
-			status = "ACTIVE"
-		}
-		if err := db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, res.ID).
-			Updates(map[string]interface{}{"is_primary": req.IsPrimary, "status": status}).Error; err != nil {
-			return nil, err
-		}
-		if req.IsPrimary {
-			db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", tenantID, accUID, res.ID).Update("is_primary", false)
-		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	contact := &models.Contact{}
 	if err := db.Preload("Account").First(contact, "id = ?", res.ID).Error; err != nil {
 		return nil, err
 	}
-	return mapToContactDTO(contact), nil
+	dto := mapToContactDTO(contact)
+	if res.Outcome == profiles.OutcomeLinked {
+		dto.LinkedExisting, dto.NotApplied = true, notApplied
+	}
+	return dto, nil
 }
 
 func (s *service) ListContacts(db *gorm.DB, accountID string) ([]*ContactDTO, error) {
@@ -632,30 +761,35 @@ func (s *service) UpdateContact(db *gorm.DB, actor profiles.Actor, id string, re
 	if req.BuyingRole != "" {
 		fields["buying_role"] = req.BuyingRole
 	}
-	if _, err := profiles.UpdatePerson(db, actor, contact.ID, profiles.UpdatePersonInput{
-		Fields: fields, ConfirmDuplicate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual},
-	}); err != nil {
-		return nil, err
-	}
-
 	upd := map[string]interface{}{"is_primary": req.IsPrimary}
 	if req.Status != "" {
 		upd["status"] = req.Status
 	}
-	err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", contact.TenantID, contact.ID).Updates(upd).Error; err != nil {
+	// One transaction for the tracked fields, the untracked columns and the company link.
+	// A value the person already has, even a junk one, is left alone by UpdatePerson, so
+	// it never blocks an edit of something else.
+	err := withRetry(db, func(tx *gorm.DB) error {
+		if _, err := profiles.UpdatePerson(tx, actor, contact.ID, profiles.UpdatePersonInput{
+			Fields: fields, ConfirmDuplicate: req.ConfirmCreate, Source: profiles.SourceInput{Type: profiles.SourceManual},
+		}); err != nil {
+			return err
+		}
+		fresh := tx.Session(&gorm.Session{NewDB: true})
+		if err := fresh.Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", contact.TenantID, contact.ID).Updates(upd).Error; err != nil {
 			return err
 		}
 		if contact.AccountID != nil {
-			return profiles.EnsureLinkForContact(tx, contact.TenantID, contact.ID, *contact.AccountID, req.JobTitle, req.Department)
+			if err := profiles.EnsureLinkForContact(tx, actor, contact.ID, *contact.AccountID, req.JobTitle, req.Department); err != nil {
+				return err
+			}
+			if req.IsPrimary {
+				return fresh.Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", contact.TenantID, *contact.AccountID, contact.ID).Update("is_primary", false).Error
+			}
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
-	}
-	if req.IsPrimary && contact.AccountID != nil {
-		db.Session(&gorm.Session{NewDB: true}).Model(&models.Contact{}).Where("tenant_id = ? AND account_id = ? AND id != ?", contact.TenantID, *contact.AccountID, contact.ID).Update("is_primary", false)
 	}
 
 	if err := db.Preload("Account").First(contact, "id = ?", contact.ID).Error; err != nil {

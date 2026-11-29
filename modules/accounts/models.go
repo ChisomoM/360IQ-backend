@@ -36,6 +36,9 @@ type AccountDTO struct {
 	Status             string            `json:"status"`
 	Contacts           []ContactDTO      `json:"contacts,omitempty"`
 	BusinessUnits      []BusinessUnitDTO `json:"business_units,omitempty"`
+	// LinkedExisting is set when a create matched an existing company and was merged into it; NotApplied names the values that were not saved on it.
+	LinkedExisting bool     `json:"linked_existing,omitempty"`
+	NotApplied     []string `json:"not_applied,omitempty"`
 }
 
 // CreateAccountRequest specifies the payload for registering a new B2B Account.
@@ -87,6 +90,9 @@ type ContactDTO struct {
 	IsPrimary   bool      `json:"is_primary"`
 	Notes       string    `json:"notes"`
 	Status      string    `json:"status"`
+	// LinkedExisting is set when a create matched an existing person and was merged into it; NotApplied names the values that were not saved on it.
+	LinkedExisting bool     `json:"linked_existing,omitempty"`
+	NotApplied     []string `json:"not_applied,omitempty"`
 }
 
 // CreateContactRequest specifies the payload for adding/updating a Contact.

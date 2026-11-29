@@ -341,3 +341,20 @@ func TestClaimInvitationHandler(t *testing.T) {
 func (m *mockService) InitiateOnboarding(db *gorm.DB, companyName string, contactEmail string) (*OnboardingResponse, error) {
 	return nil, nil
 }
+
+// DOCS: uploaded documents are only ever sent as attachments, never rendered.
+func TestSendDocumentIsASafeAttachment(t *testing.T) {
+	e := echo.New()
+	rec := httptest.NewRecorder()
+	c := e.NewContext(httptest.NewRequest(http.MethodGet, "/", nil), rec)
+	if err := sendDocument(c, "tenant/evil\"<script>.html", []byte("<script>alert(1)</script>")); err != nil {
+		t.Fatal(err)
+	}
+	h := rec.Header()
+	if h.Get("X-Content-Type-Options") != "nosniff" || !strings.HasPrefix(h.Get("Content-Disposition"), "attachment;") || h.Get("Content-Type") != "application/octet-stream" {
+		t.Errorf("unsafe headers: %v", h)
+	}
+	if strings.ContainsAny(h.Get("Content-Disposition"), "<>") {
+		t.Errorf("the file name must be sanitised: %s", h.Get("Content-Disposition"))
+	}
+}

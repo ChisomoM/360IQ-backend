@@ -364,7 +364,7 @@ func mergePersonTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profil
 	}
 	// CaptureIQ rows that point at the person (the tables exist once CaptureIQ has migrated)
 	captureTables := []string{}
-	for _, t := range []string{"lead_signals", "captures"} {
+	for _, t := range []string{"lead_signals", "captures", "contract_signers"} {
 		if tx.Migrator().HasTable(t) {
 			captureTables = append(captureTables, t)
 			scopes = append(scopes, scope{t, "tenant_id = ? AND contact_id IN ?", ids, []string{"contact_id"}})
@@ -657,7 +657,7 @@ func mergeCompanyTx(tx *gorm.DB, actor Actor, sID, mID uuid.UUID) (*models.Profi
 		{"accounts", "tenant_id = ? AND id <> ? AND parent_account_id IN ?", []interface{}{actor.TenantID, sID, pair}, []string{"parent_account_id"}},
 	}
 	captureTables := []string{}
-	for _, t := range []string{"lead_signals", "captures"} {
+	for _, t := range []string{"lead_signals", "captures", "contracts"} {
 		if tx.Migrator().HasTable(t) {
 			captureTables = append(captureTables, t)
 			scopes = append(scopes, scope{t, "tenant_id = ? AND account_id IN ?", []interface{}{actor.TenantID, pair}, []string{"account_id"}})
@@ -962,6 +962,10 @@ func humanTable(t string) string {
 		return "lead signals"
 	case "captures":
 		return "captures"
+	case "contracts":
+		return "contracts"
+	case "contract_signers":
+		return "contract signers"
 	case "contacts":
 		return "people"
 	case "accounts":

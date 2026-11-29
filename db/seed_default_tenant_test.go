@@ -1,6 +1,7 @@
 package db_test
 
 import (
+	"strings"
 	"os"
 	"testing"
 
@@ -23,10 +24,11 @@ func TestSeedWithSlugDefaultTenant(t *testing.T) {
 	core, logs := observer.New(zap.WarnLevel)
 	log := zap.New(core).Sugar()
 	cfg := &config.Config{DefaultTenantID: "dims", SeedAdminEmail: "seed@dims.example", SeedAdminPassword: "seed-password-1"}
-	if err := db.Seed(gdb, cfg, log); err != nil {
-		t.Fatalf("Seed with a slug default tenant: %v", err)
+	err := db.Seed(gdb, cfg, log)
+	if err == nil || !strings.Contains(err.Error(), "DEFAULT_TENANT_ID") {
+		t.Fatalf("a slug default tenant must fail with an actionable message, got %v", err)
 	}
 	for _, e := range logs.All() {
-		t.Errorf("seed warning: %s", e.Message)
+		t.Errorf("no half-done seed warnings expected: %s", e.Message)
 	}
 }

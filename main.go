@@ -21,6 +21,7 @@ import (
 	"backend/modules/captures"
 	"backend/modules/agents/tools"
 	"backend/modules/docknow"
+	"backend/modules/contracts"
 	"backend/modules/profiles"
 	"backend/modules/proposals"
 	"backend/modules/research"
@@ -181,6 +182,19 @@ func main() {
 	captureService.KeyPrefix = os.Getenv("CAPTURE_BLOB_PREFIX")
 	capturesHandler := captures.NewHandler(captureService)
 
+	// ContractIQ: the contract layer on documents. It reads files with the same AI
+	// client as CaptureIQ and from the same storage as the document flow.
+	var contractAI contracts.AI
+	if captureAI != nil {
+		contractAI = captureAI
+	}
+	var contractFiles contracts.Files
+	if minioClient != nil {
+		contractFiles = contracts.UploadFiles{Upload: uploadService}
+	}
+	contractService := contracts.NewService(contractAI, contractFiles, emailService, cfg.FrontendURL)
+	contractsHandler := contracts.NewHandler(contractService)
+
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
 	// PermissionChecker for future middleware integration.
@@ -329,6 +343,9 @@ func main() {
 	if err := docknow.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run document knowledge migrations: %v", err)
 	}
+	if err := contracts.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run ContractIQ migrations: %v", err)
+	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
 		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
@@ -386,6 +403,7 @@ func main() {
 		capturesHandler,
 		proposalsHandler,
 		researchHandler,
+		contractsHandler,
 	)
 
 	// Background work runs on River: agent runs, the reaper and periodic sweeps.
@@ -402,6 +420,13 @@ func main() {
 		if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
 			sugar.Infof("CaptureIQ orphan files removed: %d", n)
 		}
+			// ContractIQ: restart readings that stopped, refresh key dates and send due reminders
+			if n := contractService.RequeueStale(db.GetDB()); n > 0 {
+				sugar.Infof("ContractIQ readings restarted: %d", n)
+			}
+			if n := contractService.Sweep(db.GetDB()); n > 0 {
+				sugar.Infof("ContractIQ reminders created: %d", n)
+			}
 		return nil
 	}); err != nil {
 		sugar.Fatalf("Failed to register the media sweep: %v", err)

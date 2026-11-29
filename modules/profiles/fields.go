@@ -170,6 +170,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 
 	var cur CurrentState
 	var curText string
+	var entityCreated time.Time
 	var set func(string)
 	var save func() error
 	switch entityType {
@@ -193,6 +194,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		p := spec.ptr(c)
 		cur = currentState(tx, actor.TenantID, entityType, entityID, field, *p)
 		curText = *p
+		entityCreated = c.CreatedAt
 		set = func(v string) {
 			if field == "email" || field == "phone" {
 				v = strings.TrimSpace(v)
@@ -224,6 +226,7 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		p := spec.ptr(a)
 		cur = currentState(tx, actor.TenantID, entityType, entityID, field, *p)
 		curText = *p
+		entityCreated = a.CreatedAt
 		set = func(v string) {
 			if field == "domain" {
 				v = CompanyDomain(v)
@@ -265,6 +268,16 @@ func SaveFieldValue(tx *gorm.DB, actor Actor, entityType string, entityID uuid.U
 		row.AddedBy = &u
 	}
 	if apply {
+		// the value being replaced predates provenance: keep it in the history as an import first
+		if cur.Legacy && strings.TrimSpace(curText) != "" && curText != value {
+			at := entityCreated
+			if at.IsZero() {
+				at = time.Now()
+			}
+			if _, err := recordProvenance(tx, actor, entityType, entityID, field, curText, SourceImport, "", at); err != nil {
+				return nil, err
+			}
+		}
 		if err := clearCurrent(tx, actor.TenantID, entityType, entityID, field); err != nil {
 			return nil, err
 		}
@@ -308,7 +321,7 @@ func currentState(tx *gorm.DB, tenantID, entityType string, entityID uuid.UUID, 
 		if def, ok := columnDefaults[entityType][field]; ok && columnValue == def {
 			return CurrentState{}
 		}
-		return CurrentState{HasValue: true, Status: StatusConfirmed, Confidence: 1}
+		return CurrentState{HasValue: true, Status: StatusConfirmed, Confidence: 1, Legacy: true}
 	}
 	if blank {
 		if row.Status == StatusConfirmed && strings.TrimSpace(row.Value) == "" {

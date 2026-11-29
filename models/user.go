@@ -92,6 +92,8 @@ type User struct {
 	Position     string      `json:"position"`
 
 	IsActive    bool       `json:"is_active" gorm:"default:true;index"`
+	// DisabledByOnboarding marks users a suspension or deactivation switched off, so reactivating restores exactly those.
+	DisabledByOnboarding bool `json:"-" gorm:"default:false"`
 	IsVerified  bool       `json:"is_verified" gorm:"default:false"`
 	LastLoginAt *time.Time `json:"last_login_at"`
 

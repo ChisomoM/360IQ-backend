@@ -219,8 +219,16 @@ func dateOnly(t *time.Time) *time.Time {
 	return &d
 }
 
+// lusaka is the business time zone: "today" for job dates is the date in Zambia, not in UTC.
+var lusaka = func() *time.Location {
+	if l, err := time.LoadLocation("Africa/Lusaka"); err == nil {
+		return l
+	}
+	return time.FixedZone("CAT", 2*60*60)
+}()
+
 func today() time.Time {
-	n := time.Now().UTC()
+	n := time.Now().In(lusaka)
 	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
 }
 

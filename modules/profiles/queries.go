@@ -372,7 +372,7 @@ func ListCompanies(db *gorm.DB, actor Actor, f CompanyFilter) (*Page, error) {
 		q = q.Where("("+strings.Join(conds, " OR ")+")", args)
 	}
 	if f.Industry != "" {
-		q = q.Where("accounts.industry = ?", f.Industry)
+		q = q.Where("LOWER(accounts.industry) = LOWER(?)", strings.TrimSpace(f.Industry))
 	}
 	if f.Stage != "" {
 		q = q.Where("accounts.lifecycle_stage = ?", f.Stage)
@@ -381,7 +381,7 @@ func ListCompanies(db *gorm.DB, actor Actor, f CompanyFilter) (*Page, error) {
 		q = q.Where("accounts.size_band = ?", f.SizeBand)
 	}
 	if f.Province != "" {
-		q = q.Where("accounts.province = ?", f.Province)
+		q = q.Where("LOWER(accounts.province) = LOWER(?)", strings.TrimSpace(f.Province))
 	}
 	var total int64
 	if err := q.Count(&total).Error; err != nil {

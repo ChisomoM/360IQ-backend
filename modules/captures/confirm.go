@@ -736,6 +736,7 @@ func (e *engine) timeline() error {
 // signals records each confirmed fact once, with everything ValueIQ needs.
 func (e *engine) signals() error {
 	now := time.Now().UTC()
+	captureID := e.c.ID
 	for _, it := range e.items {
 		if it.Skip || !it.Confirmed {
 			continue

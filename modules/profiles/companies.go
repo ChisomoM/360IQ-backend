@@ -188,6 +188,11 @@ func CreateCompany(db *gorm.DB, actor Actor, in CompanyInput, opts CreateOptions
 		if err := audit(tx, actor, "PROFILE_COMPANY_CREATE", "profiles", a.ID, map[string]interface{}{"fields": names, "confirmed_over_duplicates": match.Level == MatchPossible}); err != nil {
 			return err
 		}
+		if err := queueDetailDuplicates(tx, actor, EntityCompany, a.ID, PersonMatchInput{}, CompanyMatchInput{
+			Name: in.Name, Website: in.Website, Domain: in.Domain, Email: in.Email, Phone: in.Phone, Aliases: in.Aliases,
+		}); err != nil {
+			return err
+		}
 		result = &CreateResult{Outcome: OutcomeCreated, ID: a.ID, Match: match}
 		return nil
 	})
@@ -283,10 +288,12 @@ func UpdateCompany(db *gorm.DB, actor Actor, id uuid.UUID, in UpdateCompanyInput
 
 // checkCompanyDuplicateOnEdit is checkPersonDuplicateOnEdit for a company's domain, website, phone and email.
 func checkCompanyDuplicateOnEdit(tx *gorm.DB, actor Actor, a *models.Account, vals []FieldInput, confirmed bool) error {
-	if confirmed || actor.Masked() {
+	if confirmed {
 		return nil
 	}
-	in := CompanyMatchInput{Name: a.Name, Website: a.Website, Domain: a.Domain, Email: a.Email, Phone: a.Phone, ExcludeID: &a.ID}
+	// a domain is public, so it is checked for everyone; for an editor who may not
+	// see contact details the match ignores phone and email
+	in := CompanyMatchInput{Name: a.Name, Website: a.Website, Domain: a.Domain, Email: a.Email, Phone: a.Phone, ExcludeID: &a.ID, Masked: actor.Masked()}
 	touched := false
 	for _, v := range vals {
 		switch v.Field {

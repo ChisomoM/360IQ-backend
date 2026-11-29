@@ -1,6 +1,7 @@
 package profiles
 
 import (
+	"regexp"
 	"encoding/json"
 	"strings"
 )
@@ -81,12 +82,42 @@ const (
 	SensitiveText
 )
 
+var (
+	reContactEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	// a phone number starts with + or 0 (+260 977 123 456, 0977 123 456, 097.123.4567); amounts never do
+	reContactPhone = regexp.MustCompile(`(?:\+|\b0)\d[\d\s\-().]{7,}\d`)
+	reLooksDate    = regexp.MustCompile(`\b\d{1,2}[/.\-]\d{1,2}[/.\-]\d{4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b`)
+)
+
+// MaskContactDetails hides email addresses and phone numbers inside free text,
+// such as a clause of a contract, for people who may not see contact details.
+// Amounts and dates are left as they are.
+func MaskContactDetails(s string) string {
+	if s == "" {
+		return s
+	}
+	s = reContactEmail.ReplaceAllStringFunc(s, MaskEmail)
+	return reContactPhone.ReplaceAllStringFunc(s, func(m string) string {
+		digits := 0
+		for _, r := range m {
+			if r >= '0' && r <= '9' {
+				digits++
+			}
+		}
+		if digits < 9 || reLooksDate.MatchString(m) {
+			return m
+		}
+		return MaskPhone(m)
+	})
+}
+
 // sensitiveFields lists every person/company field that is masked for viewers
 // without profiles.view_sensitive. Names, titles, domains and roles stay visible.
 var sensitiveFields = map[string]SensitiveFieldKind{
 	"email":            SensitiveEmail,
 	"normalized_email": SensitiveEmail,
 	"normalized_phone": SensitivePhone,
+	"normalized_mobile": SensitivePhone,
 	"phone":            SensitivePhone,
 	"mobile":           SensitivePhone,
 	"linkedin_url":     SensitiveText,

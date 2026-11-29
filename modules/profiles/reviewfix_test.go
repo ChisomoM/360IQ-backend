@@ -453,3 +453,39 @@ func TestBackfillTerminatesOnTrunkZeroNumbers(t *testing.T) {
 		t.Errorf("unbracketed trunk zero: %s", got)
 	}
 }
+
+// N7: a masked user who creates a record that shares a contact detail with an existing one
+// learns nothing, but a possible-duplicate record is queued for people who may see sensitive data.
+func TestMaskedCreateQueuesPossibleDuplicateWithoutRevealingIt(t *testing.T) {
+	db := setup(t)
+	admin := actorFor(t, db, tenantA, true)
+	masked := actorFor(t, db, tenantA, false)
+	existing := mkPerson(t, db, admin, "Secret", "Holder", "holder@x.example", "0977444555", nil)
+
+	withMatch, err := profiles.CreatePerson(db, masked, profiles.PersonInput{FirstName: "Unrelated", LastName: "Name", Phone: "0977444555"}, profiles.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noMatch, err := profiles.CreatePerson(db, masked, profiles.PersonInput{FirstName: "Another", LastName: "Name", Phone: "0977000999"}, profiles.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withMatch.Outcome != noMatch.Outcome || withMatch.Match.Level != noMatch.Match.Level || len(withMatch.Match.Candidates) != len(noMatch.Match.Candidates) {
+		t.Fatalf("the creator must see identical answers: %+v vs %+v", withMatch, noMatch)
+	}
+	q, err := profiles.ListPossibleDuplicates(db, admin)
+	if err != nil || len(q) != 1 || q[0].RecordID != *idOf(withMatch) || q[0].OtherID != existing {
+		t.Fatalf("one queued duplicate for the reviewer expected: %v %+v", err, q)
+	}
+	if _, err := profiles.ListPossibleDuplicates(db, masked); err == nil {
+		t.Error("a masked user must not read the queue")
+	}
+	if err := profiles.ResolvePossibleDuplicate(db, admin, q[0].ID, "dismiss", nil); err != nil {
+		t.Fatal(err)
+	}
+	if q, _ := profiles.ListPossibleDuplicates(db, admin); len(q) != 0 {
+		t.Error("a resolved entry leaves the open list")
+	}
+}
+
+func idOf(r *profiles.CreateResult) *uuid.UUID { id := r.ID; return &id }

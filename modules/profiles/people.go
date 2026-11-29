@@ -29,6 +29,7 @@ type PersonInput struct {
 	BuyingRole       string
 	Email            string
 	Phone            string
+	Mobile           string
 	LinkedInURL      string
 	PreferredChannel string
 	ConsentStatus    string
@@ -45,7 +46,7 @@ func (in PersonInput) fields() []FieldInput {
 	vals := []FieldInput{
 		{"first_name", in.FirstName}, {"last_name", in.LastName}, {"title", in.Title},
 		{"department", in.Department}, {"seniority", in.Seniority}, {"buying_role", in.BuyingRole},
-		{"email", in.Email}, {"phone", in.Phone}, {"linkedin_url", in.LinkedInURL},
+		{"email", in.Email}, {"phone", in.Phone}, {"mobile", in.Mobile}, {"linkedin_url", in.LinkedInURL},
 		{"preferred_channel", in.PreferredChannel}, {"consent_status", in.ConsentStatus},
 		{"stated_needs", in.StatedNeeds}, {"commitments", in.Commitments}, {"notes", in.Notes},
 	}
@@ -94,7 +95,7 @@ func CreatePerson(db *gorm.DB, actor Actor, in PersonInput, opts CreateOptions) 
 			}
 		}
 		match, err := MatchPerson(tx, actor.TenantID, PersonMatchInput{
-			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: in.Phone, CompanyID: in.CompanyID, Masked: actor.Masked(),
+			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: firstNonEmpty(in.Phone, in.Mobile), CompanyID: in.CompanyID, Masked: actor.Masked(),
 		})
 		if err != nil {
 			return err
@@ -153,6 +154,11 @@ func CreatePerson(db *gorm.DB, actor Actor, in PersonInput, opts CreateOptions) 
 			names[i] = f.Field
 		}
 		if err := audit(tx, actor, "PROFILE_PERSON_CREATE", "profiles", c.ID, map[string]interface{}{"fields": names, "confirmed_over_duplicates": match.Level == MatchPossible}); err != nil {
+			return err
+		}
+		if err := queueDetailDuplicates(tx, actor, EntityPerson, c.ID, PersonMatchInput{
+			FirstName: in.FirstName, LastName: in.LastName, Email: in.Email, Phone: firstNonEmpty(in.Phone, in.Mobile), CompanyID: in.CompanyID,
+		}, CompanyMatchInput{}); err != nil {
 			return err
 		}
 		result = &CreateResult{Outcome: OutcomeCreated, ID: c.ID, Match: match}
@@ -423,6 +429,12 @@ func UpdateLink(db *gorm.DB, actor Actor, linkID uuid.UUID, in UpdateLinkInput) 
 			return ErrNotFound
 		}
 		changed := []string{}
+		if in.Title != nil && *in.Title != out.Title {
+			prev := out
+			if err := recordLegacyLinkTitle(tx, actor, &prev); err != nil {
+				return err
+			}
+		}
 		if in.Title != nil {
 			out.Title = *in.Title
 			changed = append(changed, "title")
@@ -541,6 +553,10 @@ func ChangeJob(db *gorm.DB, actor Actor, in ChangeJobInput) (*ChangeJobResult, e
 			if old.StartDate != nil && start.Before(*old.StartDate) {
 				return invalid("the new start date is before the old link started")
 			}
+			// an old link whose title was never attributed gets a provenance row before it ends
+			if err := recordLegacyLinkTitle(tx, actor, &old); err != nil {
+				return err
+			}
 			if err := clean(tx).Model(&old).Updates(map[string]interface{}{"end_date": start, "is_primary": false}).Error; err != nil {
 				return err
 			}
@@ -651,14 +667,27 @@ func addInteractionTx(tx *gorm.DB, actor Actor, in InteractionInput) (*models.Pr
 // EnsureLinkForContact keeps the person-company link in step with the legacy
 // contact.account_id pointer for code that writes contacts directly (the old
 // accounts endpoints). It creates an active link when none exists, keeps the
-// title in sync, and does not write an audit entry.
-func EnsureLinkForContact(tx *gorm.DB, tenantID string, contactID, accountID uuid.UUID, title, department string) error {
+// title in sync and records where each link title came from, and does not
+// write an audit entry.
+func EnsureLinkForContact(tx *gorm.DB, actor Actor, contactID, accountID uuid.UUID, title, department string) error {
+	tenantID := actor.TenantID
+	title = strings.TrimSpace(title)
 	var l models.PersonCompanyLink
 	err := clean(tx).Where("tenant_id = ? AND contact_id = ? AND account_id = ? AND end_date IS NULL", tenantID, contactID, accountID).First(&l).Error
 	if err == nil {
+		oldTitle := l.Title
 		if l.Title != title || l.Department != department {
+			// the title being replaced may be legacy data: keep it in the history first
+			if err := recordLegacyLinkTitle(tx, actor, &l); err != nil {
+				return err
+			}
 			if err := clean(tx).Model(&l).Updates(map[string]interface{}{"title": title, "department": department}).Error; err != nil {
 				return err
+			}
+			if title != oldTitle { // an empty title records that it was cleared
+				if _, err := recordProvenance(tx, actor, EntityPerson, contactID, "link_title:"+l.ID.String(), title, SourceManual, l.ID.String(), time.Now()); err != nil {
+					return err
+				}
 			}
 		}
 		return syncPrimary(tx, tenantID, contactID)
@@ -668,20 +697,52 @@ func EnsureLinkForContact(tx *gorm.DB, tenantID string, contactID, accountID uui
 		TenantBaseModel: models.TenantBaseModel{TenantID: tenantID},
 		ContactID:       contactID, AccountID: accountID, Title: title, Department: department, StartDate: &start, IsPrimary: true,
 	}
+	if actor.UserID != uuid.Nil {
+		u := actor.UserID
+		l.CreatedBy = &u
+	}
 	if err := clean(tx).Model(&models.PersonCompanyLink{}).Where("tenant_id = ? AND contact_id = ? AND is_primary", tenantID, contactID).Update("is_primary", false).Error; err != nil {
 		return err
 	}
 	if err := clean(tx).Create(&l).Error; err != nil {
 		return err
 	}
+	if title != "" {
+		if _, err := recordProvenance(tx, actor, EntityPerson, contactID, "link_title:"+l.ID.String(), title, SourceManual, l.ID.String(), time.Now()); err != nil {
+			return err
+		}
+	}
 	return syncPrimary(tx, tenantID, contactID)
+}
+
+// recordLegacyLinkTitle gives a link title that has no provenance row (it was
+// written before provenance existed, or by code that did not record it) one of
+// type IMPORT, so replacing or ending the link does not leave the old title unattributed.
+func recordLegacyLinkTitle(tx *gorm.DB, actor Actor, l *models.PersonCompanyLink) error {
+	if strings.TrimSpace(l.Title) == "" {
+		return nil
+	}
+	var n int64
+	if err := clean(tx).Model(&models.ProfileFieldValue{}).
+		Where("tenant_id = ? AND entity_type = ? AND entity_id = ? AND field = ?", actor.TenantID, EntityPerson, l.ContactID, "link_title:"+l.ID.String()).Count(&n).Error; err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+	at := l.CreatedAt
+	if at.IsZero() {
+		at = time.Now()
+	}
+	_, err := recordProvenance(tx, actor, EntityPerson, l.ContactID, "link_title:"+l.ID.String(), l.Title, SourceImport, l.ID.String(), at)
+	return err
 }
 
 // checkPersonDuplicateOnEdit refuses an edit that gives a person an email or
 // phone another person already has, unless the editor confirmed it. Viewers who
 // may not see contact details are not checked: the answer would reveal them.
 func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, vals []FieldInput, confirmed bool) error {
-	if confirmed || actor.Masked() {
+	if confirmed {
 		return nil
 	}
 	email, phone, touched := c.Email, c.Phone, false
@@ -695,6 +756,10 @@ func checkPersonDuplicateOnEdit(tx *gorm.DB, actor Actor, c *models.Contact, val
 	}
 	if !touched {
 		return nil
+	}
+	if actor.Masked() {
+		// the answer would reveal hidden details, so the pair is queued for someone who may see them
+		return queueDetailDuplicates(tx, actor, EntityPerson, c.ID, PersonMatchInput{FirstName: c.FirstName, LastName: c.LastName, Email: email, Phone: phone}, CompanyMatchInput{})
 	}
 	m, err := MatchPerson(tx, actor.TenantID, PersonMatchInput{FirstName: c.FirstName, LastName: c.LastName, Email: email, Phone: phone, ExcludeID: &c.ID})
 	if err != nil {
