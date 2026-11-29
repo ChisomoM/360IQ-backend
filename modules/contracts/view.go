@@ -1,7 +1,6 @@
 package contracts
 
 import (
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -31,32 +30,13 @@ var stageMessages = map[string]string{
 
 // ---- masking personal data inside contract text ----
 
-var (
-	reEmail = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
-	rePhone = regexp.MustCompile(`\+?\d[\d\s\-()]{7,}\d`)
-)
-
 // maskText hides email addresses and phone numbers in contract text from
-// people who may not see contact details. Amounts and dates are not touched:
-// rePhone needs nine or more digits with no separators other than spaces,
-// dashes and brackets, which amounts with thousands commas do not match.
+// people who may not see contact details (profiles.MaskContactDetails).
 func maskText(mask bool, s string) string {
-	if !mask || s == "" {
+	if !mask {
 		return s
 	}
-	s = reEmail.ReplaceAllStringFunc(s, profiles.MaskEmail)
-	return rePhone.ReplaceAllStringFunc(s, func(m string) string {
-		digits := 0
-		for _, r := range m {
-			if r >= '0' && r <= '9' {
-				digits++
-			}
-		}
-		if digits < 9 {
-			return m
-		}
-		return profiles.MaskPhone(m)
-	})
+	return profiles.MaskContactDetails(s)
 }
 
 // ---- views ----
@@ -108,6 +88,7 @@ type ContractView struct {
 	Status          string     `json:"status"`
 	StatusLabel     string     `json:"status_label"`
 	StartDate       *string    `json:"start_date"`
+	TermStart       *string    `json:"term_start"`
 	EndDate         *string    `json:"end_date"`
 	NoticeDeadline  *string    `json:"notice_deadline"`
 	NextKeyDate     *string    `json:"next_key_date"`
@@ -156,7 +137,7 @@ func (s *Service) view(c models.Contract, doc *models.Document, company string, 
 		ID: c.ID.String(), Title: c.Title, Company: Ref{c.AccountID.String(), company}, DocumentID: c.DocumentID.String(),
 		DealID: c.DealID, Stage: c.Stage, ReadMethod: c.ReadMethod, PageCount: c.PageCount,
 		Status: status, StatusLabel: StatusLabels[status],
-		StartDate: dateStr(k.Start), EndDate: dateStr(k.End), NoticeDeadline: dateStr(k.NoticeDeadline), NextKeyDate: dateStr(k.Next),
+		StartDate: dateStr(k.Start), TermStart: dateStr(k.TermStart), EndDate: dateStr(k.End), NoticeDeadline: dateStr(k.NoticeDeadline), NextKeyDate: dateStr(k.Next),
 		NextKeyKind: k.NextKind, DatesConfirmed: k.Confirmed, EndWorkedOut: k.EndWorkedOut, Renewed: k.Renewed, RenewalType: k.Renewal,
 		PendingCount: pending, UncertainCount: uncertain, CreatedAt: c.CreatedAt, ReadFinishedAt: c.ReadFinishedAt,
 	}
@@ -182,9 +163,11 @@ func (s *Service) view(c models.Contract, doc *models.Document, company string, 
 func termView(t models.ContractTerm, reviewer string, mask bool) TermView {
 	spec, _ := Spec(t.Key)
 	v, _, counts := Effective(t)
+	// dates, lengths, amounts and renewal types hold no contact details; only free text is masked
+	maskValue := mask && spec.Kind == KindText
 	return TermView{
 		ID: t.ID.String(), Key: t.Key, Label: spec.Label, Kind: spec.Kind, Source: t.Source,
-		Value: maskText(mask, v), AIValue: maskText(mask, t.AIValue), UserValue: maskText(mask, t.UserValue),
+		Value: maskText(maskValue, v), AIValue: maskText(maskValue, t.AIValue), UserValue: maskText(maskValue, t.UserValue),
 		Quote: maskText(mask, t.Quote), Page: t.Page, Clause: t.Clause, Citation: pageLabel(t.Page, t.Clause),
 		Confidence: t.Confidence, Uncertain: t.Uncertain, UncertainReason: t.UncertainReason, QuoteFound: t.QuoteFound,
 		Review: t.Review, Counts: counts, ReviewedBy: reviewer, ReviewedAt: t.ReviewedAt,
@@ -193,6 +176,12 @@ func termView(t models.ContractTerm, reviewer string, mask bool) TermView {
 
 // Detail returns a contract with its terms and signers, and records the view.
 func (s *Service) Detail(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*ContractView, error) {
+	return s.DetailFor(db, actor, id, true)
+}
+
+// DetailFor is Detail; recordView is false for refreshes (polling, the answer to a change),
+// so only a person opening the contract is recorded as a view.
+func (s *Service) DetailFor(db *gorm.DB, actor profiles.Actor, id uuid.UUID, recordView bool) (*ContractView, error) {
 	c, doc, err := s.Open(db, actor, id)
 	if err != nil {
 		return nil, err
@@ -244,7 +233,10 @@ func (s *Service) Detail(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*Cont
 			v.Signers = append(v.Signers, Ref{p.ID.String(), strings.TrimSpace(p.FirstName + " " + p.LastName)})
 		}
 	}
-	_ = audit(db, actor, "CONTRACT_VIEW", c.ID, nil)
+	if recordView {
+		// GET requests are not logged by the audit middleware, so a view is recorded here
+		_ = audit(db, actor, "CONTRACT_VIEW", c.ID, nil)
+	}
 	return &v, nil
 }
 

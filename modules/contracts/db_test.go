@@ -417,3 +417,34 @@ func TestRemindersGoOnceToPeopleWhoMayOpenTheContract(t *testing.T) {
 		t.Errorf("renewed end date: %v", c.EndDate)
 	}
 }
+
+func TestQueuedContractsArePickedUpAfterARestart(t *testing.T) {
+	e := newEnv(t)
+	var started []func()
+	e.svc.Background = func(f func()) { started = append(started, f) } // the process "restarts" before reading starts
+	c, err := e.svc.Create(e.db, e.admin, contracts.CreateInput{DocumentID: e.doc("a.txt", []byte(contractText), "public").ID, AccountID: e.account.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.svc.Background = func(f func()) { f() }
+	e.now = e.now.Add(e.svc.Timeout + 3*time.Minute)
+	if n := e.svc.RequeueStale(e.db); n != 1 {
+		t.Fatalf("requeued %d", n)
+	}
+	var got models.Contract
+	e.db.First(&got, "id = ?", c.ID)
+	if got.Stage != contracts.StageDone {
+		t.Errorf("read after the restart: %s", got.Stage)
+	}
+}
+
+func TestNoContractsOnMergedRecords(t *testing.T) {
+	e := newEnv(t)
+	other := models.Account{Name: "Merged away"}
+	other.TenantID = tenant
+	other.MergedIntoID = &e.account.ID
+	e.db.Create(&other)
+	if _, err := e.svc.Create(e.db, e.admin, contracts.CreateInput{DocumentID: e.doc("m.txt", []byte(contractText), "public").ID, AccountID: other.ID}); !errors.Is(err, contracts.ErrInvalid) {
+		t.Errorf("a merged company is refused: %v", err)
+	}
+}

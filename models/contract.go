@@ -78,6 +78,7 @@ type ContractAlert struct {
 	LeadDays    int        `json:"lead_days"`                          // the reminder window it belongs to: 60, 30, 7 or 0 days before
 	EmailedAt   *time.Time `json:"emailed_at"`
 	EmailError  string     `json:"-"`
+	EmailAttempts int      `json:"-" gorm:"not null;default:0"`
 	ReadAt      *time.Time `json:"read_at"`
 	Unconfirmed bool       `json:"unconfirmed"` // the date rests on an AI value nobody has confirmed yet
 }

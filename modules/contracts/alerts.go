@@ -52,7 +52,9 @@ func recipients(db *gorm.DB, c models.Contract, doc *models.Document) []models.U
 	var out []models.User
 	for _, id := range ids {
 		var u models.User
-		if err := clean(db).Where("tenant_id = ? AND id = ?", c.TenantID, id).First(&u).Error; err != nil {
+		// overrides and extra departments change what a person may see, as in the RBAC middleware
+		if err := clean(db).Preload("PermissionOverrides.Permission").Preload("Departments").
+			Where("tenant_id = ? AND id = ?", c.TenantID, id).First(&u).Error; err != nil {
 			continue
 		}
 		if !u.IsActive {
@@ -71,9 +73,10 @@ func recipients(db *gorm.DB, c models.Contract, doc *models.Document) []models.U
 // reminder is created once, and its email is sent once.
 func (s *Service) Sweep(db *gorm.DB) (created int) {
 	today := dayOf(s.Now())
+	// least recently refreshed first, so a large backlog rotates instead of starving the rest
 	var list []models.Contract
-	clean(db).Where("stage IN ? AND (next_key_date IS NULL OR next_key_date < ? OR (renewal_type = 'AUTO' AND end_date < ?))",
-		[]string{StageDone, StageFailed}, today, today).Limit(500).Find(&list)
+	clean(db).Where("stage IN ? AND (next_key_date < ? OR (renewal_type = 'AUTO' AND end_date < ?))",
+		[]string{StageDone, StageFailed}, today, today).Order("updated_at ASC").Limit(500).Find(&list)
 	for _, c := range list {
 		_ = clean(db).Transaction(func(tx *gorm.DB) error {
 			if err := s.recompute(tx, c.TenantID, c.ID); err != nil {
@@ -90,7 +93,35 @@ func (s *Service) Sweep(db *gorm.DB) (created int) {
 	for _, c := range due {
 		created += s.remind(db, c, today)
 	}
+	s.retryEmails(db, today)
 	return created
+}
+
+// maxEmailAttempts is how often a reminder email is tried before it is left as failed.
+const maxEmailAttempts = 3
+
+// retryEmails sends again the reminder emails that failed, while their date has not passed.
+func (s *Service) retryEmails(db *gorm.DB, today time.Time) {
+	var failed []models.ContractAlert
+	clean(db).Where("emailed_at IS NULL AND email_error <> '' AND email_attempts < ? AND due_date >= ?", maxEmailAttempts, today).
+		Limit(200).Find(&failed)
+	for _, a := range failed {
+		var c models.Contract
+		if clean(db).Where("tenant_id = ? AND id = ?", a.TenantID, a.ContractID).First(&c).Error != nil {
+			continue
+		}
+		var u models.User
+		if clean(db).Preload("PermissionOverrides.Permission").Preload("Departments").Where("tenant_id = ? AND id = ?", a.TenantID, a.UserID).First(&u).Error != nil || !u.IsActive {
+			continue
+		}
+		doc, err := loadDocument(db, c.TenantID, c.DocumentID)
+		if err != nil || !services.UserHasPermission(clean(db), &u, PermView) || !services.CanAccessDocument(clean(db), &u, doc) {
+			continue
+		}
+		var company models.Account
+		clean(db).Select("name").Where("tenant_id = ? AND id = ?", c.TenantID, c.AccountID).First(&company)
+		s.email(db, a, c, company.Name, u, today)
+	}
 }
 
 func (s *Service) remind(db *gorm.DB, c models.Contract, today time.Time) int {
@@ -171,10 +202,10 @@ func (s *Service) email(db *gorm.DB, a models.ContractAlert, c models.Contract, 
 	}
 	body += "\n360IQ ContractIQ\n"
 	now := s.Now()
-	upd := map[string]interface{}{"emailed_at": now}
+	upd := map[string]interface{}{"emailed_at": now, "email_error": "", "email_attempts": gorm.Expr("email_attempts + 1")}
 	if err := s.Mail.SendEmail(u.Email, subject, body); err != nil {
 		log.Printf("contractiq: alert email failed: %v", err)
-		upd = map[string]interface{}{"email_error": "SEND_FAILED"}
+		upd = map[string]interface{}{"email_error": "SEND_FAILED", "email_attempts": gorm.Expr("email_attempts + 1")}
 	}
 	clean(db).Model(&models.ContractAlert{}).Where("id = ?", a.ID).Updates(upd)
 }

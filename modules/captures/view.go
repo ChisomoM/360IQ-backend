@@ -416,6 +416,9 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 		if !actor.CanSeeSensitive && keyIsSensitive(r.Field) {
 			val = MaskedValue(r.Field, val)
 		}
+		if !actor.CanSeeSensitive && r.ContractID != nil {
+			val = profiles.MaskContactDetails(val) // contract clauses can name people's emails and phones
+		}
 		out = append(out, SignalView{
 			ID: r.ID.String(), SignalType: r.SignalType, Field: r.Field, Value: val, SourceType: r.SourceType, SourceTrust: r.SourceTrust,
 			TrustBasis: r.TrustBasis, Confidence: r.AIConfidence, Origin: r.Origin, LeadSource: r.LeadSource, CapturedAt: r.CapturedAt,

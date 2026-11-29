@@ -26,8 +26,8 @@ func (r *Router) setupContractRoutes(api *echo.Group, h *contracts.Handler) {
 
 	g := api.Group("/contracts")
 	g.GET("/meta", h.Meta, view)
-	g.GET("/alerts", h.Alerts, view)
-	g.POST("/alerts/:alertId/read", h.ReadAlert, view)
+	g.GET("/alerts", h.Alerts, view, viewProfiles)
+	g.POST("/alerts/:alertId/read", h.ReadAlert, view, viewProfiles)
 	g.GET("", h.List, view, viewProfiles)
 	g.POST("", h.Create, manage, viewProfiles)
 	g.GET("/:id", h.Get, view, viewProfiles)

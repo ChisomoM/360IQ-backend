@@ -36,6 +36,7 @@ var Terms = []TermSpec{
 	{Key: "end_date", Label: "End date", Kind: KindDate, Hint: "the date the contract ends or expires, only if the contract states it"},
 	{Key: "term_length", Label: "Term length", Kind: KindDuration, Category: CatLongevity, Hint: "how long the initial term runs"},
 	{Key: "renewal_type", Label: "Renewal", Kind: KindRenewal, Category: CatLongevity, Hint: "AUTO if the contract renews by itself unless notice is given, MANUAL if the parties must agree to renew, NONE if it cannot be renewed"},
+	{Key: "renewal_period", Label: "Renewal period", Kind: KindDuration, Category: CatLongevity, Hint: "how long each renewal lasts, only if the contract states it"},
 	{Key: "notice_period", Label: "Notice period", Kind: KindDuration, Hint: "how much notice must be given before the end date to stop renewal or to terminate"},
 	{Key: "termination_rights", Label: "Termination rights", Kind: KindText, Multi: true, Category: CatRisk, Hint: "who may end the contract early, and on what grounds"},
 	{Key: "payment_terms", Label: "Payment terms", Kind: KindText, Category: CatFinancial, Hint: "when and how payment is due, e.g. 30 days from invoice"},

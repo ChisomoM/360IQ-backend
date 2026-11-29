@@ -63,6 +63,25 @@ func fail(c echo.Context, err error) error {
 	return c.JSON(http.StatusInternalServerError, response.Error("Something went wrong. Please try again."))
 }
 
+// auditRequest names the action for the audit middleware, which writes one
+// audit row per successful change. Details hold ids and field names, never values.
+func auditRequest(c echo.Context, action string, id uuid.UUID, details map[string]interface{}) {
+	b, _ := json.Marshal(details)
+	c.Set("audit_action", action)
+	c.Set("audit_resource", "contracts")
+	c.Set("audit_resource_id", id.String())
+	c.Set("audit_details", string(b))
+}
+
+// respond answers a change with the contract as it is now, without recording a view.
+func (h *Handler) respond(c echo.Context, rc *reqCtx, id uuid.UUID, status int) error {
+	v, err := h.svc.DetailFor(rc.db, rc.actor, id, false)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(status, response.Success(v))
+}
+
 func param(c echo.Context, name string) (uuid.UUID, error) {
 	id, err := uuid.Parse(strings.TrimSpace(c.Param(name)))
 	if err != nil {
@@ -159,11 +178,10 @@ func (h *Handler) Create(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	v, err := h.svc.Detail(rc.db, rc.actor, ct.ID)
-	if err != nil {
-		return fail(c, err)
-	}
-	return c.JSON(http.StatusCreated, response.Success(v))
+	auditRequest(c, "CONTRACT_CREATE", ct.ID, map[string]interface{}{
+		"document_id": ct.DocumentID.String(), "account_id": ct.AccountID.String(), "signers": len(signers), "deal_id_set": ct.DealID != "",
+	})
+	return h.respond(c, rc, ct.ID, http.StatusCreated)
 }
 
 // Get returns one contract with its terms.
@@ -176,7 +194,8 @@ func (h *Handler) Get(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	v, err := h.svc.Detail(rc.db, rc.actor, id)
+	// a refresh while the file is read (?poll=1) is not a new view
+	v, err := h.svc.DetailFor(rc.db, rc.actor, id, c.QueryParam("poll") != "1")
 	if err != nil {
 		return fail(c, err)
 	}
@@ -209,10 +228,12 @@ func (h *Handler) Update(c echo.Context) error {
 		}
 		in.SignerIDs = &s
 	}
-	if err := h.svc.Update(rc.db, rc.actor, id, in); err != nil {
+	changed, err := h.svc.Update(rc.db, rc.actor, id, in)
+	if err != nil {
 		return fail(c, err)
 	}
-	return h.Get(c)
+	auditRequest(c, "CONTRACT_UPDATE", id, map[string]interface{}{"fields": changed})
+	return h.respond(c, rc, id, http.StatusOK)
 }
 
 // Reread reads the file again.
@@ -228,10 +249,11 @@ func (h *Handler) Reread(c echo.Context) error {
 	if err := h.svc.Reread(rc.db, rc.actor, id); err != nil {
 		return fail(c, err)
 	}
-	return h.Get(c)
+	auditRequest(c, "CONTRACT_REREAD", id, nil)
+	return h.respond(c, rc, id, http.StatusOK)
 }
 
-func (h *Handler) term(c echo.Context, act func(rc *reqCtx, id, termID uuid.UUID) error) error {
+func (h *Handler) term(c echo.Context, action string, act func(rc *reqCtx, id, termID uuid.UUID) error) error {
 	rc, err := h.ctx(c)
 	if err != nil {
 		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
@@ -247,12 +269,13 @@ func (h *Handler) term(c echo.Context, act func(rc *reqCtx, id, termID uuid.UUID
 	if err := act(rc, id, termID); err != nil {
 		return fail(c, err)
 	}
-	return h.Get(c)
+	auditRequest(c, action, id, map[string]interface{}{"term_id": termID.String()})
+	return h.respond(c, rc, id, http.StatusOK)
 }
 
 // ConfirmTerm accepts a term as read.
 func (h *Handler) ConfirmTerm(c echo.Context) error {
-	return h.term(c, func(rc *reqCtx, id, termID uuid.UUID) error { return h.svc.ConfirmTerm(rc.db, rc.actor, id, termID) })
+	return h.term(c, "CONTRACT_TERM_CONFIRM", func(rc *reqCtx, id, termID uuid.UUID) error { return h.svc.ConfirmTerm(rc.db, rc.actor, id, termID) })
 }
 
 // EditTerm sets a term's value.
@@ -263,14 +286,14 @@ func (h *Handler) EditTerm(c echo.Context) error {
 	if err := decode(c, &req); err != nil {
 		return fail(c, err)
 	}
-	return h.term(c, func(rc *reqCtx, id, termID uuid.UUID) error {
+	return h.term(c, "CONTRACT_TERM_EDIT", func(rc *reqCtx, id, termID uuid.UUID) error {
 		return h.svc.EditTerm(rc.db, rc.actor, id, termID, req.Value)
 	})
 }
 
 // RejectTerm rejects a term.
 func (h *Handler) RejectTerm(c echo.Context) error {
-	return h.term(c, func(rc *reqCtx, id, termID uuid.UUID) error { return h.svc.RejectTerm(rc.db, rc.actor, id, termID) })
+	return h.term(c, "CONTRACT_TERM_REJECT", func(rc *reqCtx, id, termID uuid.UUID) error { return h.svc.RejectTerm(rc.db, rc.actor, id, termID) })
 }
 
 // AddTerm records a term typed by a person.
@@ -293,10 +316,12 @@ func (h *Handler) AddTerm(c echo.Context) error {
 	if err := decode(c, &req); err != nil {
 		return fail(c, err)
 	}
-	if _, err := h.svc.AddTerm(rc.db, rc.actor, id, AddTermInput{Key: req.Key, Value: req.Value, Quote: req.Quote, Page: req.Page, Clause: req.Clause}); err != nil {
+	termID, err := h.svc.AddTerm(rc.db, rc.actor, id, AddTermInput{Key: req.Key, Value: req.Value, Quote: req.Quote, Page: req.Page, Clause: req.Clause})
+	if err != nil {
 		return fail(c, err)
 	}
-	return h.Get(c)
+	auditRequest(c, "CONTRACT_TERM_ADD", id, map[string]interface{}{"term_id": termID.String(), "key": req.Key})
+	return h.respond(c, rc, id, http.StatusOK)
 }
 
 // Alerts lists the caller's reminders. ?limit=
@@ -329,5 +354,6 @@ func (h *Handler) ReadAlert(c echo.Context) error {
 	if err := h.svc.MarkAlertRead(rc.db, rc.actor, id); err != nil {
 		return fail(c, err)
 	}
+	auditRequest(c, "CONTRACT_ALERT_READ", id, nil)
 	return c.JSON(http.StatusOK, response.Success(map[string]bool{"ok": true}))
 }

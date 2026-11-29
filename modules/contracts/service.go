@@ -191,7 +191,7 @@ func checkSigners(tx *gorm.DB, tenantID string, ids []uuid.UUID) ([]uuid.UUID, e
 		}
 		seen[id] = true
 		var n int64
-		clean(tx).Model(&models.Contact{}).Where("tenant_id = ? AND id = ?", tenantID, id).Count(&n)
+		clean(tx).Model(&models.Contact{}).Where("tenant_id = ? AND id = ? AND merged_into_id IS NULL", tenantID, id).Count(&n)
 		if n == 0 {
 			return nil, invalid("a signer was not found among your people")
 		}
@@ -229,7 +229,7 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 	var c models.Contract
 	err = clean(db).Transaction(func(tx *gorm.DB) error {
 		var acc models.Account
-		if err := clean(tx).Where("tenant_id = ? AND id = ?", actor.TenantID, in.AccountID).First(&acc).Error; err != nil {
+		if err := clean(tx).Where("tenant_id = ? AND id = ? AND merged_into_id IS NULL", actor.TenantID, in.AccountID).First(&acc).Error; err != nil {
 			return invalid("choose the company the contract is with")
 		}
 		// one contract per document
@@ -246,12 +246,15 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 		c = models.Contract{
 			TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
 			DocumentID:      doc.ID, AccountID: acc.ID, DealID: dealID, Title: title, CreatedBy: actor.UserID,
-			Stage: StageQueued, DocumentVersion: doc.Version,
+			Stage: StageQueued, StageStartedAt: &now, DocumentVersion: doc.Version,
 		}
 		if s.AI == nil || s.Files == nil {
 			c.Stage, c.StageError, c.ReadMethod, c.ReadFinishedAt = StageFailed, "AI_UNAVAILABLE", ReadManual, &now
 		}
 		if err := clean(tx).Create(&c).Error; err != nil {
+			if isUniqueViolation(err) {
+				return conflict("this document is already a contract")
+			}
 			return err
 		}
 		for _, sid := range signers {
@@ -259,7 +262,7 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 				return err
 			}
 		}
-		return audit(tx, actor, "CONTRACT_CREATE", c.ID, map[string]interface{}{"document_id": doc.ID.String(), "account_id": acc.ID.String(), "signers": len(signers), "deal_id_set": dealID != ""})
+		return nil // the request is audited by the audit middleware (see handler.go)
 	})
 	if err != nil {
 		return nil, err
@@ -281,14 +284,15 @@ type UpdateInput struct {
 	SignerIDs *[]uuid.UUID
 }
 
-func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in UpdateInput) error {
+// It returns the names of the fields that changed, for the audit row.
+func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in UpdateInput) ([]string, error) {
 	c, _, err := s.Open(db, actor, id)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return clean(db).Transaction(func(tx *gorm.DB) error {
+	changed := []string{}
+	err = clean(db).Transaction(func(tx *gorm.DB) error {
 		upd := map[string]interface{}{}
-		changed := []string{}
 		if in.Title != nil {
 			t := strings.Join(strings.Fields(*in.Title), " ")
 			if t == "" {
@@ -326,8 +330,9 @@ func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Upd
 			}
 			changed = append(changed, "signers")
 		}
-		return audit(tx, actor, "CONTRACT_UPDATE", c.ID, map[string]interface{}{"fields": changed})
+		return nil
 	})
+	return changed, err
 }
 
 // Reread reads the file again, for example after a new version was uploaded.
@@ -342,18 +347,37 @@ func (s *Service) Reread(db *gorm.DB, actor profiles.Actor, id uuid.UUID) error 
 	}
 	res := clean(db).Model(&models.Contract{}).
 		Where("tenant_id = ? AND id = ? AND stage IN ?", c.TenantID, c.ID, []string{StageDone, StageFailed}).
-		Updates(map[string]interface{}{"stage": StageQueued, "stage_error": "", "attempts": 0})
+		Updates(map[string]interface{}{"stage": StageQueued, "stage_error": "", "attempts": 0, "stage_started_at": s.Now()})
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
 		return conflict("the file is being read already")
 	}
-	if err := audit(db, actor, "CONTRACT_REREAD", c.ID, nil); err != nil {
-		return err
-	}
 	s.start(db, c.TenantID, c.ID)
 	return nil
+}
+
+func isUniqueViolation(err error) bool {
+	m := err.Error()
+	return strings.Contains(m, "23505") || strings.Contains(m, "duplicate key")
+}
+
+// splitText cuts text into parts of at most n characters, at paragraph breaks where possible.
+func splitText(text string, n int) []string {
+	var parts []string
+	for len(text) > n {
+		cut := strings.LastIndex(text[:n], "\n\n")
+		if cut < n/2 {
+			cut = strings.LastIndex(text[:n], "\n")
+		}
+		if cut < n/2 {
+			cut = n
+		}
+		parts = append(parts, text[:cut])
+		text = text[cut:]
+	}
+	return append(parts, text)
 }
 
 // ---- reading ----
@@ -484,7 +508,11 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 	s.setStage(db, id, StageExtracting)
 	parts, firsts := chunkPages(pages)
 	if !paged {
-		parts, firsts = [][]string{pages}, []int{0}
+		// a file without pages is split into parts of about chunkChars; quotes are checked against the whole text
+		parts, firsts = nil, nil
+		for _, part := range splitText(strings.Join(pages, "\n"), chunkChars) {
+			parts, firsts = append(parts, []string{part}), append(firsts, 0)
+		}
 	}
 	var cands []Candidate
 	for i, part := range parts {
@@ -566,7 +594,10 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 		}).Error; err != nil {
 			return err
 		}
-		return s.recompute(tx, tenantID, id)
+		if err := s.recompute(tx, tenantID, id); err != nil {
+			return err
+		}
+		return s.syncSignals(tx, tenantID, id) // a new end date moves current_until
 	})
 	if err != nil {
 		log.Printf("contractiq: saving terms for %s: %v", id, err)
@@ -580,7 +611,8 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 // the queue, up to three attempts, and fails the rest so they can be entered by hand.
 func (s *Service) RequeueStale(db *gorm.DB) int {
 	cutoff := s.Now().Add(-s.Timeout - 2*time.Minute)
-	active := []string{StageReading, StageReadingScan, StageExtracting, StageChecking}
+	// a queued contract whose reading never started (a restart) is picked up again too
+	active := []string{StageQueued, StageReading, StageReadingScan, StageExtracting, StageChecking}
 	var stuck []models.Contract
 	clean(db).Where("stage IN ? AND stage_started_at < ?", active, cutoff).Limit(50).Find(&stuck)
 	n := 0
@@ -615,6 +647,11 @@ func (s *Service) reviewWrite(db *gorm.DB, actor profiles.Actor, contractID uuid
 		return err
 	}
 	return clean(db).Transaction(func(tx *gorm.DB) error {
+		// the row lock orders this write after a reading that is saving its terms, so dates are computed from current terms
+		var locked models.Contract
+		if err := clean(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id = ? AND id = ?", c.TenantID, c.ID).First(&locked).Error; err != nil {
+			return err
+		}
 		action, termID, err := fn(tx, c)
 		if err != nil {
 			return err
@@ -625,7 +662,8 @@ func (s *Service) reviewWrite(db *gorm.DB, actor profiles.Actor, contractID uuid
 		if err := s.syncSignals(tx, c.TenantID, c.ID); err != nil {
 			return err
 		}
-		return audit(tx, actor, action, c.ID, map[string]interface{}{"term_id": termID.String()})
+		_, _ = action, termID // the request is audited by the audit middleware (see handler.go)
+		return nil
 	})
 }
 

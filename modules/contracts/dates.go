@@ -59,6 +59,7 @@ func pick(terms []models.ContractTerm, key string) (string, bool, bool) {
 // KeyDates are the dates that follow from a contract's terms.
 type KeyDates struct {
 	Start          *time.Time
+	TermStart      *time.Time // start of the current term: the start date, or the day after the last renewal
 	End            *time.Time
 	NoticeDeadline *time.Time
 	Next           *time.Time
@@ -107,9 +108,19 @@ func ComputeDates(terms []models.ContractTerm, today time.Time) KeyDates {
 		}
 	}
 	if k.End == nil && k.Start != nil && termLen != nil {
-		// a 12 month term from 1 Jan 2026 ends on 31 Dec 2026
-		e := termLen.After(*k.Start).AddDate(0, 0, -1)
+		// a 12 month term from 1 Jan 2026 ends on 31 Dec 2026; one month from 31 Jan ends on 28 Feb
+		e := termLen.After(*k.Start)
+		if e.Day() == k.Start.Day() || termLen.Unit == "days" {
+			e = e.AddDate(0, 0, -1)
+		}
 		k.End, k.EndWorkedOut = &e, true
+	}
+	renewLen := termLen
+	if v, c, ok := pick(terms, "renewal_period"); ok {
+		if d, ok := ParseDurationValue(v); ok {
+			renewLen = &d
+			used(c)
+		}
 	}
 	if v, c, ok := pick(terms, "renewal_type"); ok {
 		k.Renewal = v
@@ -124,12 +135,18 @@ func ComputeDates(terms []models.ContractTerm, today time.Time) KeyDates {
 		}
 	}
 	// an automatic renewal rolls the end date on by the term length until it is in the future
-	if k.End != nil && k.Renewal == "AUTO" && termLen != nil && k.End.Before(today) {
+	if k.End != nil && k.Renewal == "AUTO" && renewLen != nil && k.End.Before(today) {
 		e := *k.End
+		var ts time.Time
 		for i := 0; i < 200 && e.Before(today); i++ {
-			e = termLen.After(e.AddDate(0, 0, 1)).AddDate(0, 0, -1)
+			ts = e.AddDate(0, 0, 1)
+			e = renewLen.After(ts).AddDate(0, 0, -1)
 		}
+		k.TermStart = &ts
 		k.End, k.Renewed = &e, true
+	}
+	if k.TermStart == nil {
+		k.TermStart = k.Start
 	}
 	if k.End != nil && k.Notice != nil {
 		d := k.Notice.Before(*k.End)

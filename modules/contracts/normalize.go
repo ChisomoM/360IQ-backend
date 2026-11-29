@@ -119,6 +119,40 @@ func datesIn(text string) []time.Time {
 	return out
 }
 
+// dateClear reports whether d is written in the quote in a form that can only be
+// read one way: with a month name, as YYYY-MM-DD, or in numbers where the day is
+// over 12 or equals the month. 03/04/2026 is not clear: it may be 3 April or 4 March.
+func dateClear(quote string, d time.Time) bool {
+	atoi := func(s string) int { n, _ := strconv.Atoi(s); return n }
+	for _, m := range reISODate.FindAllStringSubmatch(quote, -1) {
+		if t, ok := mkDate(atoi(m[1]), atoi(m[2]), atoi(m[3])); ok && t.Equal(d) {
+			return true
+		}
+	}
+	for _, m := range reNumDate.FindAllStringSubmatch(quote, -1) {
+		a, b, y := atoi(m[1]), atoi(m[2]), atoi(m[3])
+		if a > 12 || b > 12 || a == b {
+			if t, ok := mkDate(y, b, a); ok && t.Equal(d) {
+				return true
+			}
+			if t, ok := mkDate(y, a, b); ok && t.Equal(d) {
+				return true
+			}
+		}
+	}
+	for _, m := range reDayMonth.FindAllStringSubmatch(quote, -1) {
+		if t, ok := mkDate(atoi(m[3]), int(monthNames[strings.ToLower(m[2])]), atoi(m[1])); ok && t.Equal(d) {
+			return true
+		}
+	}
+	for _, m := range reMonthDay.FindAllStringSubmatch(quote, -1) {
+		if t, ok := mkDate(atoi(m[3]), int(monthNames[strings.ToLower(m[1])]), atoi(m[2])); ok && t.Equal(d) {
+			return true
+		}
+	}
+	return false
+}
+
 func dateWritten(quote string, d time.Time) bool {
 	for _, t := range datesIn(quote) {
 		if t.Equal(d) {

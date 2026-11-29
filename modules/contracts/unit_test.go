@@ -300,3 +300,38 @@ func TestMonthArithmeticNeverMovesADeadlineLater(t *testing.T) {
 		}
 	}
 }
+
+func TestReviewFixes(t *testing.T) {
+	today := d("2026-06-01")
+	// one month from 31 Jan ends on 28 Feb, not 27 Feb
+	k := ComputeDates([]models.ContractTerm{term("start_date", "2026-01-31", ReviewConfirmed), term("term_length", "1 months", ReviewConfirmed)}, d("2026-01-15"))
+	if k.End.Format("2006-01-02") != "2026-02-28" {
+		t.Errorf("clamped month end: %v", k.End)
+	}
+	// a renewal period different from the first term is used to roll forward, and the ring restarts
+	k = ComputeDates([]models.ContractTerm{
+		term("start_date", "2023-01-01", ReviewConfirmed),
+		term("term_length", "36 months", ReviewConfirmed),
+		term("renewal_type", "AUTO", ReviewConfirmed),
+		term("renewal_period", "12 months", ReviewConfirmed),
+	}, today)
+	if k.End.Format("2006-01-02") != "2026-12-31" || k.TermStart.Format("2006-01-02") != "2026-01-01" || !k.Renewed {
+		t.Errorf("renewal period: end %v term start %v", k.End, k.TermStart)
+	}
+	// a date that can be read two ways is flagged
+	cands, err := ParseTerms(`{"terms":[{"key":"start_date","value":"2026-04-03","quote":"This contract starts on 03/04/2026 and runs","page":1,"confidence":0.95}]}`,
+		[]string{"This contract starts on 03/04/2026 and runs for a year."}, true)
+	if err != nil || len(cands) != 1 || !cands[0].Uncertain || !strings.Contains(cands[0].UncertainReason, "day first or month first") {
+		t.Errorf("ambiguous date: %+v %v", cands, err)
+	}
+	cands, _ = ParseTerms(`{"terms":[{"key":"start_date","value":"2026-04-13","quote":"starts on 13/04/2026","page":1,"confidence":0.95}]}`,
+		[]string{"It starts on 13/04/2026."}, true)
+	if len(cands) != 1 || cands[0].Uncertain {
+		t.Errorf("a date that reads one way only is not flagged: %+v", cands)
+	}
+	// masking leaves amounts and dates, catches dotted phone numbers
+	got := maskText(true, "ZMW 125000000.00 from 01-01-2026 - 31-12-2026, call 097.123.4567 or K 1 250 000 000")
+	if !strings.Contains(got, "125000000.00") || !strings.Contains(got, "01-01-2026 - 31-12-2026") || !strings.Contains(got, "1 250 000 000") || strings.Contains(got, "097.123.4567") {
+		t.Errorf("mask: %s", got)
+	}
+}
