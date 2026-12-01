@@ -599,3 +599,45 @@ Guidance:
   a system actor, so scope and value masking hold in AI answers too.
 - Overdue and stuck: read `next_step_overdue` and `stuck`, or filter with
   `overdue=1` / `stuck=1`. Do not compute them again.
+
+## Review applied
+
+The owner's review of the first version of this contract was applied to this document
+first, then to the code (backend and frontend). What changed:
+
+- **Board** (must fix 1): a pipeline board with a column per open stage plus Won and
+  Lost, each with a count and an approximate total. Drag to move on desktop; a stage
+  switcher and a Move button on phones. A blocked move opens the same missing-fields
+  panel as the detail screen. It is fed by `GET /deals` and `GET /deals/summary`.
+- **Won, then Add contract** (2): after a move to Won the screen offers "Add contract",
+  which opens the ContractIQ create screen with the company and the deal chosen; the
+  user uploads a file or picks one of the company's documents. ContractIQ create and
+  edit take `deal_ref`; the typed deal ID is shown but no longer offered for input.
+- **Matching typed IDs** (3): new `deals.external_ref`, unique per tenant. Typed
+  contract IDs match a reference or an external ref, same company only. The deal
+  detail lists the company's unlinked contracts with a one-tap Link.
+- **Demo deals** (4): 10 demo deals in `modules/deals/demo`, covering every default
+  stage and a Tender stage, five currencies, an override with its reason, a Lost deal
+  with a reason, a Won deal linked to a demo contract, backdated history, an overdue
+  and a stuck deal, and demo rates.
+- **Stale moves** (5): `from_stage_id` on moves; 409 `STAGE_CHANGED` with the current
+  deal, nothing changed.
+- **Retries** (6): `client_key` on create, unique per tenant and creator.
+- **One lead, one deal** (7): 409 `DEAL_EXISTS_FOR_CAPTURE` unless `allow_duplicate`.
+- **Rates** (8, 9): closed deals convert at the close date's rate; history rows store
+  `rate` and `base_amount_minor`; `rates_stale` and `stale_currencies` in meta and
+  summary, with a notice for admins.
+- **Removing a stage with deals** (10): `move_to_stage_id`, a system move per deal
+  noted "Stage removed", no gate, audited (`DEAL_SYSTEM_MOVE`).
+- **Gates on entry only** (11): stated above.
+- **Overdue and stuck** (12): `next_step_overdue`, `stuck`, per-stage `expected_days`,
+  and the `overdue=1` and `stuck=1` filters.
+- **Delete rules** (13): 409 `DEAL_HAS_CONTRACT` for a Won deal with a contract;
+  otherwise signals are removed in the same transaction and timeline entries hidden.
+- **Reference counter** (14): stated above (a counter row locked by `UPDATE … RETURNING`).
+- **Ask 360IQ** (15): agent tools must use the asking user's actor; stated above.
+- **Timeline wording** (16): stage and who moved it, "past the gate (reason recorded)"
+  for overrides, never amounts.
+
+Left as notes for later, after External signing lands: a deal timeline entry when the
+linked contract is signed.
