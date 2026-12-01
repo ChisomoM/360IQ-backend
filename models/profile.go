@@ -48,6 +48,7 @@ type ProfileInteraction struct {
 	SourceRef  string     `json:"source_ref"`
 	OccurredAt time.Time  `json:"occurred_at" gorm:"index"`
 	CreatedBy  *uuid.UUID `json:"created_by" gorm:"type:uuid"`
+	DealID     *uuid.UUID `json:"deal_id" gorm:"type:uuid;index"` // set when the entry belongs to a deal's timeline
 }
 
 // CompanyDocument is a light join between a company and an existing document.

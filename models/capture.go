@@ -52,6 +52,7 @@ const (
 	SignalOriginResearch = "RESEARCH"
 	SignalOriginDocument = "DOCUMENT"
 	SignalOriginContract = "CONTRACT"
+	SignalOriginDeal     = "DEAL"
 )
 
 // LeadSignal is one confirmed fact from a capture or a contract, research finding or document, kept with

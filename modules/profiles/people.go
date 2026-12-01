@@ -603,6 +603,7 @@ type InteractionInput struct {
 	SourceType string
 	SourceRef  string
 	OccurredAt time.Time
+	DealID     *uuid.UUID // set when the entry belongs to a deal's timeline (modules/deals)
 }
 
 // AddInteraction records a user or capture-flow interaction on a person and/or company.
@@ -652,7 +653,7 @@ func addInteractionTx(tx *gorm.DB, actor Actor, in InteractionInput) (*models.Pr
 	row := models.ProfileInteraction{
 		TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
 		ContactID:       in.ContactID, AccountID: in.AccountID, Kind: in.Kind, Summary: strings.TrimSpace(in.Summary),
-		SourceType: in.SourceType, SourceRef: in.SourceRef, OccurredAt: in.OccurredAt,
+		SourceType: in.SourceType, SourceRef: in.SourceRef, OccurredAt: in.OccurredAt, DealID: in.DealID,
 	}
 	if actor.UserID != uuid.Nil {
 		u := actor.UserID
@@ -662,6 +663,19 @@ func addInteractionTx(tx *gorm.DB, actor Actor, in InteractionInput) (*models.Pr
 		return nil, err
 	}
 	return &row, nil
+}
+
+// AddEventTx records an entry written by another module inside its own
+// transaction: a manual kind or SYSTEM. It takes no advisory lock and writes no
+// audit row; the caller does both as its own flow requires.
+func AddEventTx(tx *gorm.DB, actor Actor, in InteractionInput) (*models.ProfileInteraction, error) {
+	if in.Kind != "SYSTEM" && !oneOf(in.Kind, manualInteractionKinds) {
+		return nil, invalid("invalid interaction kind %q", in.Kind)
+	}
+	if strings.TrimSpace(in.Summary) == "" {
+		return nil, invalid("summary is required")
+	}
+	return addInteractionTx(tx, actor, in)
 }
 
 // EnsureLinkForContact keeps the person-company link in step with the legacy
