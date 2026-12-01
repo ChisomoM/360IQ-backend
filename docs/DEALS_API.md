@@ -556,6 +556,21 @@ No value row is written when the deal was won without a value (a gate override).
 is the proposal. It is isolated in `modules/deals/signals.go` so it is a one-line
 change if the ValueIQ owner prefers another tag.
 
+## Demo data
+
+Development and staging load demo deals for the default tenant
+(`modules/deals/demo`, run after the ProfileIQ demo seed). The seed is idempotent:
+deals are matched by title and nothing existing is changed. It holds 10 deals on the
+demo companies with:
+
+- every default stage covered, plus a custom **Tender** stage (after Qualified) with a deal in it;
+- deals in ZMW, USD, CNY, GBP and EUR, and demo rates for USD, GBP, EUR and CNY;
+- one deal moved past a gate by a manager, with the reason;
+- one Lost deal with a loss reason;
+- one Won deal linked to a demo contract (a demo document with hand-entered terms);
+- stage history backdated over past weeks, so days in stage and age vary;
+- one deal with an overdue next step and one stuck past its stage's expected days.
+
 ## For other modules (Trajectory, FocusIQ, ForecastIQ, Ask 360IQ)
 
 Over HTTP, use `GET /deals` and `GET /deals/summary` with the caller's token: scope
