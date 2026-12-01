@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"backend/models"
+	"backend/modules/deals"
 	"backend/modules/profiles"
 	"backend/services"
 
@@ -400,6 +401,7 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 	}
 	out := make([]SignalView, 0, len(rows))
 	visible := map[uuid.UUID]bool{}
+	var dealActor *deals.Actor
 	for _, r := range rows {
 		// a contract signal is shown only to people who may open that contract
 		if r.ContractID != nil {
@@ -413,6 +415,25 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 			}
 		}
 		val := r.Value
+		if r.OriginKind == models.SignalOriginDeal {
+			// a won deal's signal is shown only to people who may see the deal, its value only with deals.view_value
+			if dealActor == nil {
+				da := deals.ActorFor(db, actor)
+				dealActor = &da
+			}
+			ok, seen := visible[r.OriginID]
+			if !seen {
+				_, err := deals.Load(db, *dealActor, r.OriginID)
+				ok = err == nil
+				visible[r.OriginID] = ok
+			}
+			if !ok || actor.User == nil {
+				continue
+			}
+			if !dealActor.ViewValue && r.Field == "deal_value" {
+				val = deals.MaskedAmount
+			}
+		}
 		if !actor.CanSeeSensitive && keyIsSensitive(r.Field) {
 			val = MaskedValue(r.Field, val)
 		}
