@@ -189,10 +189,17 @@ func (s *Service) certificate(a *AuditExport, completed time.Time) Certificate {
 	for _, r := range a.Recipients {
 		c.Signers = append(c.Signers, CertSigner{Name: r.Name, Email: r.Email, Role: roleWord[r.Role], Status: statusWord[r.Status], Method: r.VerifiedBy, IP: r.IP, At: r.CompletedAt})
 	}
+	names := map[uuid.UUID]string{}
+	for _, r := range a.Recipients {
+		names[r.ID] = r.Name
+	}
 	for _, e := range a.Events {
 		who := e.ActorName
 		if e.ActorEmail != "" {
 			who += " <" + e.ActorEmail + ">"
+		}
+		if e.ActorKind != "RECIPIENT" && e.RecipientID != nil && names[*e.RecipientID] != "" {
+			who += " (for " + names[*e.RecipientID] + ")"
 		}
 		c.Events = append(c.Events, CertRow{When: e.CreatedAt, Event: e.Event, Who: who, IP: e.IP, Device: e.Device, Method: e.VerifyMethod, Hash: e.DocumentHash})
 	}

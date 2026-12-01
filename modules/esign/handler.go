@@ -659,10 +659,10 @@ func (h *Handler) PublicCopy(c echo.Context) error {
 	if err := decode(c, &b, 4<<10); err != nil {
 		return fail(c, err)
 	}
-	data, name, err := h.svc.Copy(h.svc.db(), b.Token, b.Session, client(c))
+	data, _, err := h.svc.Copy(h.svc.db(), b.Token, b.Session, client(c))
 	if err != nil {
 		return fail(c, err)
 	}
-	c.Response().Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
+	// no Content-Disposition: the page names the file itself (a cross-origin page cannot read that header)
 	return c.Blob(http.StatusOK, "application/pdf", data)
 }
