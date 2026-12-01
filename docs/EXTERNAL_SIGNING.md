@@ -20,10 +20,10 @@ Documents, versions and `CreateVersion`; SHA-256 hashing; MinIO storage through 
 
 ## What we add (one signing system, extended)
 
-External signing is the same feature with a wider audience, not a second system. Internal requests keep working unchanged; new sends from documents and contracts go through the new flow, which accepts internal users as recipients too (picked from users or ProfileIQ, or typed).
+External signing is the same feature with a wider audience, not a second system. Every new request, internal or external, is an envelope; internal users are just recipients picked from the users list (see point 7 under the review).
 
 1. **Module `modules/esign`** with tables `esign_envelopes` (one send of one document: order, verification, expiry, reminders, hashes before/after), `esign_recipients` (name, email, role Signer/Approver/Viewer/CC, order, status and times, hashed link token, hashed access code, code attempts and lockout), `esign_fields` (signature, initials, date, name, text) and `esign_events` (the audit trail: who, when, IP, device, verification method, document hash; each row chained to the previous by hash).
-2. **Links**: 32 random bytes, only the SHA-256 is stored. The link puts the token in the URL fragment (`/sign#<token>`), which browsers never send, and the API takes it in a header, so it never reaches request logs. Resend and email replacement issue a new token, so the old link dies.
+2. **Links**: a 256-bit token, HMAC(server key, recipient id | link version); only its SHA-256 is stored, and reminders rebuild the same link without keeping it. The link puts the token in the URL fragment (`/sign#<token>`), which browsers never send, and the API takes it in POST bodies only, so it never reaches request logs. Resend and email replacement issue a new token, so the old link dies.
 3. **Verification**: emailed 6-digit code (10 minutes, 5 tries per code, 30-minute lockout after repeated failures), link only, or a sender-shared access code. Public routes have their own IP rate limit.
 4. **Server-side sealing** with `pdfcpu` (new dependency): the server, not the browser, stamps every field, appends a certificate page with the audit trail, embeds the trail as JSON, hashes the result, stores it with `CreateVersion`, and records an HMAC seal over the final hash.
 5. **Email**: a send that never logs the body, and attachments (the completed copy).
@@ -32,3 +32,33 @@ External signing is the same feature with a wider audience, not a second system.
 8. **ContractIQ**: a `signed_date` term confirmed on completion through the existing term/key-date/signal path; the signed version becomes current and the contract's read version moves with it, so it is not flagged as changed. Contract screens get "Send for signature" and a signing panel, added beside the deal field, not inside it.
 
 Limits: only PDFs can be sent (fields need pages). The seal is a hash plus server HMAC, not a PKI certificate signature; adding one later needs a certificate and is a decision for the team.
+
+## Changes from the owner's review
+
+### Must fix
+
+1. **The sent version is pinned.** At send the envelope stores the document version id (when the version has a row), the storage path, the SHA-256 and the page count. Signers view and sign exactly those bytes (the hash is checked on every read), and sealing starts from them, never from the document's current file. If a new version is uploaded while the envelope is out, the envelope keeps the pinned one and the sender sees "The document changed after sending" with Cancel and resend (a new draft with the same people and fields).
+2. **Link scanners.** Opening a link does nothing a scanner could trigger by accident: no code is sent until the person taps "Send me a code", and nobody is marked Viewed until verification passes. With link-only verification, verification is the tap on "Review document". The "link opened" event stays in the trail, but it does not change any status.
+3. **Completion runs once.** Each signature is recorded under `SELECT ... FOR UPDATE` on the envelope row. The transaction that records the last signature also sets `completed_at`; that row is the durable marker. After commit an `esign.complete` task keyed by the envelope id is queued on River (unique per key). The sweep queues it again for any envelope with `completed_at` set and not finished, which covers a crash between commit and queueing. Completion is a series of idempotent steps, each recorded on the envelope: seal and store the new version (status Completed, final hash), record the signing on the contract, email the copies. A retry skips the steps already done.
+4. **Roles.**
+   - *Signer declines / Approver rejects:* the envelope stops (status Declined, reason shown to the sender), everyone who still had something to do is told the request was withdrawn, and the sender is notified in the app and by email.
+   - *Viewer:* a view-only link, verified the same way, no action; never blocks completion.
+   - *CC:* no link and no email before completion; only the sealed copy at the end.
+   - *Sequential order:* only Signers and Approvers form the queue. Viewers are sent their link at send time; CCs wait for the end.
+5. **What the signer agreed to is recorded.** The consent statement and the privacy notice are versioned texts in code. The signing page shows them; the signer's request carries the version they saw; the SIGNED / APPROVED event stores both version ids and the SHA-256 of each text. The certificate page prints the texts with their versions and hashes (Electronic Communications and Transactions Act; Data Protection Act).
+6. **Email body leak, fixed globally.** `EmailService` without SMTP logs the recipient, subject and the body's length and SHA-256 prefix, never the body, for every email in the app. Signing emails also keep codes and tokens out of subjects. A test sends signing emails through the real `EmailService` without SMTP and checks the log holds neither the token nor the code.
+7. **One signing system.** The internal "Request signature" UI now creates envelopes with internal users as recipients. A signed-in user who is a recipient signs from 360IQ itself (My signatures, or the document page): the server opens a signing session for them, recorded as verified by their 360IQ session, with no emailed code. The old `signature_requests` endpoints stay readable and signable, so existing requests still show and can be finished; creating new ones returns 410 Gone with a pointer to the new flow.
+
+### Should improve
+
+8. **Public verify page.** `/sign/verify` in the app: drop in a PDF (hashed in the browser, the file is not uploaded) or paste a SHA-256. `POST /public/esign/verify` answers whether that exact file was sealed by 360IQ, when, and the envelope reference, with no names, emails or titles. The certificate page prints the URL.
+9. **Signers from the contract.** On a contract, the recipients are prefilled from `ContractSigner` (the ProfileIQ people named as signers). Each recipient keeps the contract signer it came from; on completion, recipients matched by contact or email are linked back to their contract signer.
+10. **Email delivery failures.** An SMTP error when a link is sent sets that recipient to "Email failed" (recorded in the trail, sender notified), and Resend or Replace email is offered. Later bounces cannot be seen over plain SMTP; a bounced address looks like Sent, and reminders and the expiry warning are the fallback.
+11. **Retention keeps the proof.** Each event's chain hash covers a hash of its personal fields (name, email, IP, device, details) instead of the fields themselves. The purge, after a configurable period (`ESIGN_RETENTION_DAYS`, default 2555 days for completed and 365 for the rest; **default to be agreed with the team**), replaces those fields with a fixed marker and keeps every hash, so the chain still verifies. The sealed PDF and its certificate are a document version and follow document retention, not envelope retention.
+12. **Seal key.** The HMAC key comes from config (`ESIGN_SEAL_KEY`, `ESIGN_SEAL_KEY_ID`; old keys in `ESIGN_SEAL_OLD_KEYS` as `id:key,...` for verifying older seals). Each envelope stores the `seal_key_id`. Sending is refused when no key is configured.
+13. **Non-PDF documents.** Choosing a Word or image document says: "Only PDF documents can be sent for signature. Save it as PDF and upload it as a new version." The same text comes from the API.
+14. **Mobile signing page.** Large tap targets on fields, "Next field" through the required fields in order, field positions in page fractions so pinch-zoom keeps them right, drawn signatures captured at device pixel ratio, checked at 375 px.
+
+### Later (note only)
+
+- Deals adds `contracts.deal_ref`; when a contract with a deal is signed, Deals will add a timeline entry. The contract's "Signed" change lives in one function, `contracts.Service.RecordSigned`, so that hook goes there.
