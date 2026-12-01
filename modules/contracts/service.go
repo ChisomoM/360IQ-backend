@@ -57,13 +57,6 @@ func UserMessage(err error) string {
 	return msg
 }
 
-// AI is what ContractIQ needs from the model provider. Production wires the same
-// clients.CaptureAI client CaptureIQ uses: no second AI integration.
-type AI interface {
-	clients.TextCompleter
-	clients.MediaGenerator
-}
-
 // Files reads a stored document file. Production wraps the existing upload service.
 type Files interface {
 	Read(tenantID, path string) ([]byte, error)
@@ -459,7 +452,7 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 	sum := sha256.Sum256(data)
 	hash := hex.EncodeToString(sum[:])
 
-	ctx, cancel := context.WithTimeout(context.Background(), s.Timeout)
+	ctx, cancel := context.WithTimeout(withTenant(context.Background(), tenantID), s.Timeout)
 	defer cancel()
 
 	ext := strings.ToLower(filepath.Ext(doc.FileName))
@@ -488,7 +481,7 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 		if isImage {
 			m = strings.Split(mime, ";")[0]
 		}
-		raw, err := s.AI.GenerateFromMedia(clients.WithSensitive(ctx), clients.MediaRequest{MIME: m, Data: data, Prompt: transcribePrompt()})
+		raw, err := s.AI.GenerateFromMedia(ctx, clients.MediaRequest{MIME: m, Data: data, Prompt: transcribePrompt()})
 		if err != nil {
 			s.fail(db, id, "SCAN_FAILED")
 			return
@@ -520,7 +513,7 @@ func (s *Service) Process(db *gorm.DB, tenantID string, id uuid.UUID) {
 		var got []Candidate
 		var lastErr error
 		for attempt := 0; attempt < 2; attempt++ {
-			raw, err := s.AI.Complete(clients.WithSensitive(ctx), prompt)
+			raw, err := s.AI.Complete(ctx, prompt)
 			if err != nil {
 				lastErr = err
 				continue
