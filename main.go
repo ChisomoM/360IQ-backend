@@ -184,10 +184,7 @@ func main() {
 
 	// ContractIQ: the contract layer on documents. It reads files with the same AI
 	// client as CaptureIQ and from the same storage as the document flow.
-	var contractAI contracts.AI
-	if captureAI != nil {
-		contractAI = captureAI
-	}
+	contractAI := contracts.NewLLM(llmClient)
 	var contractFiles contracts.Files
 	if minioClient != nil {
 		contractFiles = contracts.UploadFiles{Upload: uploadService}

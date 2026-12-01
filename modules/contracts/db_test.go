@@ -253,7 +253,7 @@ func TestReviewConfirmedValuesWinAndFeedSignals(t *testing.T) {
 		t.Error("signal removed")
 	}
 	// the company's signal list shows contract signals only to people who may open the contract
-	csvc := captures.NewService(nil, nil)
+	csvc := captures.NewService(nil, nil, nil)
 	list, err := csvc.Signals(e.db, e.admin, nil, &e.account.ID)
 	if err != nil || len(list) == 0 || list[0].ContractID == "" {
 		t.Fatalf("admin sees contract signals: %v %v", list, err)

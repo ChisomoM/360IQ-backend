@@ -18,6 +18,9 @@ func Migrate(db *gorm.DB) error {
 		for _, stmt := range []string{
 			`ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS origin_kind text`,
 			`ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS origin_id uuid`,
+			// rows ContractIQ wrote before origins existed have no capture_id: they come from their contract
+			`ALTER TABLE lead_signals ADD COLUMN IF NOT EXISTS contract_id uuid`,
+			`UPDATE lead_signals SET origin_kind = 'CONTRACT', origin_id = contract_id WHERE (origin_kind IS NULL OR origin_kind = '') AND contract_id IS NOT NULL`,
 			`UPDATE lead_signals SET origin_kind = 'CAPTURE', origin_id = capture_id WHERE origin_kind IS NULL OR origin_kind = ''`,
 			`ALTER TABLE lead_signals ALTER COLUMN origin_kind SET NOT NULL`,
 			`ALTER TABLE lead_signals ALTER COLUMN origin_id SET NOT NULL`,
