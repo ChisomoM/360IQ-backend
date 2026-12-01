@@ -29,7 +29,8 @@ All tables are tenant scoped (`tenant_id`), use uuid ids, `created_at`, `updated
 
 | Column | Type | Notes |
 |---|---|---|
-| `reference` | text | Human id, `DEAL-1001`, unique per tenant, never reused. Shown in mono type. |
+| `reference` | text | Human id, `DEAL-1001`, unique per tenant, never reused. Shown in mono type. Handed out from a per-tenant counter row (`deal_settings.next_number`) by `UPDATE … RETURNING`, which locks that row, so two creates can never get the same number |
+| `external_ref` | text | Optional. The deal's id in an old CRM or spreadsheet. Unique per tenant when set (case and spaces ignored). Used to match typed contract deal ids |
 | `title` | text | Required, at most 200 characters |
 | `account_id` | uuid | The company. Required, a live (not merged) company |
 | `owner_id` | uuid | A user. Defaults to the creator |
@@ -49,6 +50,7 @@ All tables are tenant scoped (`tenant_id`), use uuid ids, `created_at`, `updated
 | `lead_capture_id` | uuid null | The CaptureIQ capture the deal came from |
 | `lead_source` | text | Where the lead came from, for example the capture's event name |
 | `created_by` | uuid | |
+| `client_key` | text | Optional key sent by the client on create; unique per tenant and creator when set. A retry with the same key returns the deal already created |
 
 The main contact is not a column: it is the committee member with `is_main`.
 The contract link is not a column either: it is `contracts.deal_ref`.
@@ -73,10 +75,20 @@ The contract link is not a column either: it is `contracts.deal_ref`.
 | `position` | int | Order. Open stages come first in any order; `WON` and `LOST` are always the last two |
 | `required_fields` | text | JSON array of gate fields (below) a deal needs to enter this stage |
 | `probability` | int null | 0 to 100, for forecasting. Defaults 10, 25, 50, 75, 100, 0 |
+| `expected_days` | int null | How long a deal normally stays in this open stage. A deal longer than this is `stuck`. Defaults: New lead 14, Qualified 21, Proposal 21, Negotiation 30 |
 
 Default stages are created the first time a tenant uses deals. Admins add, rename,
-reorder and remove open stages; a stage with deals in it cannot be removed. Won and
-Lost cannot be removed, renamed or moved. Lost always requires `loss_reason`.
+reorder and remove open stages. Won and Lost cannot be removed, renamed or moved.
+Lost always requires `loss_reason`.
+
+**Gates apply on entry only.** A gate added or changed on a stage does not block
+deals already in it: they show the missing fields in the "what is missing" panel,
+and only a deal entering the stage is checked. The one thing an edit cannot do is
+clear a field the current stage requires once it is filled.
+
+**Removing a stage that has deals.** The admin chooses another open stage; every
+deal in the removed stage moves there, each with a history row marked as a system
+move with the note "Stage removed". Gates are not applied to this move. It is audited.
 
 ### Gate fields
 
@@ -105,6 +117,10 @@ Default gates: Qualified `main_contact`; Proposal `value`, `next_step`; Negotiat
 | `moved_by` | uuid | |
 | `moved_at` | timestamptz | |
 | `amount_minor`, `currency` | | The deal's value at the time of the move, for forecasting |
+| `rate` | numeric null | The rate used to convert it: on the close date for a move into Won or Lost, on the day of the move otherwise. 1 for the base currency, null when there was no rate |
+| `base_amount_minor` | bigint null | The value in the base currency with that rate, so ForecastIQ reads history without converting again |
+| `system` | bool | A move made by the system (a stage was removed), not by a person through the gate |
+| `note` | text | Why a system move happened, for example "Stage removed" |
 | `override` | bool | A manager moved the deal past a gate |
 | `override_reason` | text | Required when `override` |
 | `missing_fields` | text | JSON array of the gate fields that were overridden |
@@ -128,6 +144,15 @@ currency), `effective_date`, `set_by`. Unique per tenant, currency and date. The
 rate used on a day is the newest one with `effective_date` on or before that day.
 Rates are entered by hand by admins. There is no external rate service.
 
+**Which rate.** Open deals are converted at today's rate. Won and Lost deals are
+converted at the rate in effect on their `close_date`, so a won total does not drift
+each time a new rate is entered.
+
+**Stale rates.** A currency used by any deal is stale when it has no rate, or its
+newest rate in effect is more than 30 days old. Meta and summary carry
+`rates_stale: true` and `stale_currencies`, and the rates screen shows admins a
+quiet notice.
+
 ### `deal_answers` (room for qualification, not used yet)
 
 `deal_id`, `key` (`BUDGET`, `NEED`, `TIMELINE`, more later), `value`, `source`,
@@ -137,10 +162,13 @@ no write endpoint yet. Hallmark and grading are not part of this work.
 ### Changes to existing tables
 
 - `profile_interactions.deal_id uuid null`, indexed.
-- `contracts.deal_ref uuid null`, indexed. On start, contracts whose typed `deal_id`
-  equals a deal's `reference` (case and spaces ignored) **and** whose company is the
-  deal's company are linked to that deal. Others keep their typed id until someone
-  picks the deal.
+- `contracts.deal_ref uuid null`, indexed. On start, and whenever a deal is created
+  or its `external_ref` set, contracts whose typed `deal_id` equals a deal's
+  `reference` **or** `external_ref` (case and spaces ignored) **and** whose company
+  is the deal's company are linked to that deal. Never across companies, never on
+  titles. Contracts that still do not match are listed on the deal detail as
+  "Contracts for this company not linked to a deal", with a one-tap Link (which
+  uses the ContractIQ edit endpoint with `deal_ref`).
 - `lead_signals` rows with `origin_kind = 'DEAL'`.
 
 ## Access, masking and audit
@@ -229,8 +257,12 @@ Amounts in requests are numbers in major units with at most two decimals
   "source": "CAPTURE",
   "lead_source": "Mulungushi Expo 2026",
   "lead_capture_id": "…",
+  "external_ref": "",
   "stage_entered_at": "2026-11-20T09:12:00Z",
   "days_in_stage": 11,
+  "expected_days": 21,
+  "stuck": false,
+  "next_step_overdue": false,
   "age_days": 25,
   "created_at": "2026-11-06T08:00:00Z",
   "updated_at": "2026-11-20T09:12:00Z"
@@ -238,8 +270,12 @@ Amounts in requests are numbers in major units with at most two decimals
 ```
 
 `status` is `open`, `won` or `lost` (the stage kind). `base_amount` is the
-approximate value in the base currency, null when there is no rate or the value is
-masked. `loss_reason` is `{ "id", "label" }` or null.
+approximate value in the base currency (today's rate for open deals, the close
+date's rate for closed deals), null when there is no rate or the value is masked.
+`loss_reason` is `{ "id", "label" }` or null. `next_step_overdue` is true for an
+open deal whose next step date is before today. `stuck` is true for an open deal
+whose `days_in_stage` is more than its stage's `expected_days`. These two are
+worked out here once, so FocusIQ, the Today list and the screens agree.
 
 The detail (`GET /deals/:id`) adds:
 
@@ -258,16 +294,18 @@ The detail (`GET /deals/:id`) adds:
     { "stage_id": "…", "name": "Negotiation", "kind": "OPEN", "missing": [ { "field": "expected_close_date", "label": "Expected close date" } ] }
   ],
   "next_stage": { "id": "…", "name": "Negotiation", "missing": [ … ] },
-  "contracts": [ { "id": "…", "title": "Supply agreement", "status": "active" } ],
+  "contracts": [ { "id": "…", "title": "Supply agreement", "end_date": "2027-12-31" } ],
+  "unlinked_contracts": [ { "id": "…", "title": "Old supply agreement", "deal_id": "CRM-88", "end_date": null } ],
   "qualification": [],
-  "can": { "edit": true, "move": true, "override_gate": false, "view_value": true }
+  "can": { "edit": true, "move": true, "override_gate": false, "view_value": true, "add_contract": true, "link_contracts": true }
 }
 ```
 
 `gates` lists what is missing for every stage; `next_stage` is the next open stage
 in order (or Won when the deal is in the last open stage), null for closed deals.
 That is the "what is missing to move forward" panel. `contracts` lists only
-contracts the caller may open.
+contracts the caller may open; `unlinked_contracts` lists the company's contracts
+with no deal that the caller may open (empty without `contracts.view`).
 
 ### Endpoints
 
@@ -279,7 +317,7 @@ contracts the caller may open.
 | `POST /deals` | manage | Create |
 | `GET /deals/:id` | view | Detail. Audited as `DEAL_VIEW` (not with `?poll=1`) |
 | `PATCH /deals/:id` | manage | Edit fields (not the stage) |
-| `DELETE /deals/:id` | manage | Remove (soft delete) |
+| `DELETE /deals/:id` | manage | Remove (soft delete), see delete rules |
 | `POST /deals/:id/move` | manage | Move to a stage, through its gate |
 | `POST /deals/:id/contacts` | manage | Add a committee member |
 | `PATCH /deals/:id/contacts/:contactId` | manage | Change role or make main |
@@ -290,7 +328,7 @@ contracts the caller may open.
 | `POST /deals/stages` | configure | Add an open stage |
 | `PUT /deals/stages/order` | configure | Reorder open stages |
 | `PUT /deals/stages/:id` | configure | Rename, set gates, set probability |
-| `DELETE /deals/stages/:id` | configure | Remove an empty open stage |
+| `DELETE /deals/stages/:id` | configure | Remove an open stage; `{ "move_to_stage_id" }` when it has deals |
 | `POST /deals/loss-reasons` | configure | Add a loss reason |
 | `PUT /deals/loss-reasons/:id` | configure | Rename or archive |
 | `POST /deals/rates` | configure | Add or replace the rate for a currency and date |
@@ -308,7 +346,10 @@ contracts the caller may open.
 | `currency` | One code |
 | `min_value`, `max_value` | In `currency` when it is given, otherwise approximate base currency. Refused without `deals.view_value` |
 | `close_from`, `close_to` | Expected close date for open deals, close date for closed deals |
-| `sort` | `updated` (default), `close`, `value`, `stage`, `age`. Prefix `-` for descending. `value` needs `deals.view_value` |
+| `overdue` | `1`: open deals whose next step date is before today |
+| `stuck` | `1`: open deals longer in their stage than its `expected_days` |
+| `next_step_to` | Next step on or before this day |
+| `sort` | `updated` (default), `close`, `value`, `stage`, `age`, `next_step`. Prefix `-` for descending. `value` needs `deals.view_value` |
 | `page`, `page_size` | Page size at most 200 (default 50) |
 
 Summary answer:
@@ -318,6 +359,9 @@ Summary answer:
   "base_currency": "ZMW",
   "approximate": true,
   "rates_as_of": "2026-12-01",
+  "closed_converted_at": "close_date",
+  "rates_stale": false,
+  "stale_currencies": [],
   "value_masked": false,
   "open":  { "count": 12, "total": 5400000, "total_display": "ZMW 5,400,000" },
   "won":   { "count": 3,  "total": 2100000, "total_display": "ZMW 2,100,000" },
@@ -346,7 +390,10 @@ Summary answer:
   "competitors": ["Example Safety Ltd"],
   "lead_source": "Mulungushi Expo 2026",
   "main_contact_id": "…",
-  "committee": [ { "contact_id": "…", "role": "INFLUENCER" } ]
+  "committee": [ { "contact_id": "…", "role": "INFLUENCER" } ],
+  "external_ref": "CRM-88",
+  "client_key": "3b1d…",
+  "allow_duplicate": false
 }
 ```
 
@@ -357,11 +404,19 @@ timeline entry is attached to the deal. `stage_id` defaults to the first open st
 creating straight into a later stage goes through that stage's gate. Answers `201`
 with the deal detail.
 
+- **Retries.** With `client_key` (letters, digits, `-` and `_`, at most 64), a
+  repeat of the same create by the same user answers `200` with the deal already
+  created instead of making a second one. The screens send one key per form.
+- **One lead, one deal.** When the capture already has an open deal, the answer is
+  **409** `{ "code": "DEAL_EXISTS_FOR_CAPTURE", "deal_id": "…", "reference": "DEAL-1004" }`
+  unless `"allow_duplicate": true`. The screen offers "Open existing deal" or
+  "Create another".
+
 ### Edit (`PATCH /deals/:id`)
 
 Any of: `title`, `owner_id`, `amount` (null clears), `currency`,
 `expected_close_date`, `close_date`, `next_step`, `next_step_date`, `competitors`,
-`lead_source`, `loss_reason_id`, `loss_note`. Clearing a field the current stage
+`lead_source`, `external_ref`, `loss_reason_id`, `loss_note`. Clearing a field the current stage
 requires is refused with the gate answer below.
 
 ### Move (`POST /deals/:id/move`)
@@ -369,6 +424,7 @@ requires is refused with the gate answer below.
 ```json
 {
   "stage_id": "…",
+  "from_stage_id": "…",
   "fields": { "amount": 1200000, "currency": "ZMW", "next_step": "…", "next_step_date": "2026-12-08" },
   "override_reason": ""
 }
@@ -378,6 +434,11 @@ requires is refused with the gate answer below.
 the screen can fill missing fields in place and move in one call. Moving to Won or
 Lost sets `close_date` to today when it is empty and not required. Moving a closed
 deal back to an open stage clears `close_date`, `loss_reason_id` and `loss_note`.
+
+`from_stage_id` is the stage the screen showed the deal in. When the deal is no
+longer there (someone else moved it, or the screen was old), nothing changes and
+the answer is **409** `{ "code": "STAGE_CHANGED", "deal": { the current deal } }`.
+The screens always send it; it is optional only for other modules.
 
 When the gate blocks the move, the answer is **422**:
 
@@ -409,8 +470,12 @@ contact is refused while the current stage requires `main_contact`.
 
 `GET /deals/:id/timeline?page=1&page_size=20` answers the ProfileIQ timeline shape
 (`{ items: InteractionDTO[], total, page, page_size }`). Entries come from notes
-added on the deal, its events (created, stage changes, won, lost, contract linked)
-and the capture it came from. The same entries appear on the company timeline for
+added on the deal, its events (created, stage changes, won, lost, committee changes)
+and the capture it came from. Event summaries name the stage and who acted, never
+an amount: "Deal DEAL-1001 created in New lead by Chipo Banda", "Moved to
+Negotiation by Chipo Banda", "Moved to Lost by Chipo Banda: Price", "Moved to
+Proposal by Mwape Phiri, past the gate (reason recorded)", "Moved to Qualified by
+the system: stage removed". The same entries appear on the company timeline for
 people who may see the deal.
 
 `POST /deals/:id/notes` `{ "kind": "NOTE" | "CALL" | "MEETING" | "EMAIL", "summary": "…", "occurred_at": "…", "contact_id": "…" }`.
@@ -419,16 +484,54 @@ people who may see the deal.
 
 - `POST /deals/stages` `{ "name": "Tender", "after_stage_id": "…", "required_fields": ["value"], "probability": 40 }`
 - `PUT /deals/stages/order` `{ "stage_ids": [ ids of all open stages in the new order ] }`
-- `PUT /deals/stages/:id` `{ "name"?, "required_fields"?, "probability"? }`
+- `PUT /deals/stages/:id` `{ "name"?, "required_fields"?, "probability"?, "expected_days"? }`
+- `DELETE /deals/stages/:id` with `{ "move_to_stage_id": "…" }` (another open stage) when the stage has deals
 - `POST /deals/loss-reasons` `{ "label": "…" }`, `PUT /deals/loss-reasons/:id` `{ "label"?, "archived"? }`
 - `POST /deals/rates` `{ "currency": "USD", "rate": 26.4, "effective_date": "2026-12-01" }` (1 USD = ZMW 26.40)
+
+### Delete rules
+
+A Won deal with a linked contract cannot be deleted: **409** `DEAL_HAS_CONTRACT`.
+Deleting any other deal unlinks its contracts, removes its DEAL signals in the same
+transaction and hides its timeline entries from every timeline. Its stage history
+stays. Audited as `DEAL_DELETE`.
+
+### Board
+
+The deals screen has a list and a pipeline board. The board has one column per open
+stage plus Won and Lost, each headed by its count and approximate base-currency
+total. It is fed by `GET /deals` (`page_size=200`, open deals, plus Won and Lost
+closed in the last 90 days with `close_from`) and `GET /deals/summary` for the
+column heads. No separate board endpoint is needed at this size.
+
+- Desktop: drag a card to another column to move it.
+- Mobile: one column at a time with a stage switcher, and a "Move" button on each
+  card, because dragging on a phone is unreliable.
+- "Add deal" at the top of a column creates the deal in that stage (`source: BOARD`).
+- A blocked move opens the same missing-fields panel as the detail screen, where
+  the fields can be filled and the move made in one step.
+- Cards show the reference and amount in mono type, the company, days in stage, and
+  status as a word with an icon (Open, Won, Lost), with Overdue and Stuck marks.
+
+### Won, then "Add contract"
+
+A ContractIQ contract is always made from a document. After a move to Won (on the
+board, the list or the detail), the screen shows "Add contract". It opens the
+existing ContractIQ create screen with the company and the deal already chosen;
+the user picks one of the company's documents or uploads a file. ContractIQ's
+create endpoint takes an optional `deal_ref`, and its edit endpoint takes
+`deal_ref` (`""` unlinks), both checked: the caller must be able to see the deal,
+and the deal must be with the contract's company. When a deal is picked, the
+contract's typed `deal_id` becomes the deal's reference. The typed `deal_id` stays
+readable on contract screens but is no longer offered for input: the deal picker
+replaces it.
 
 ### Audit actions
 
 `DEAL_CREATE`, `DEAL_UPDATE`, `DEAL_DELETE`, `DEAL_VIEW`, `DEAL_MOVE`,
 `DEAL_GATE_OVERRIDE`, `DEAL_CONTACT_ADD`, `DEAL_CONTACT_UPDATE`,
 `DEAL_CONTACT_REMOVE`, `DEAL_NOTE_ADD`, `DEAL_STAGE_ADD`, `DEAL_STAGE_UPDATE`,
-`DEAL_STAGE_ORDER`, `DEAL_STAGE_REMOVE`, `DEAL_LOSS_REASON_ADD`,
+`DEAL_STAGE_ORDER`, `DEAL_STAGE_REMOVE` (with the deals moved), `DEAL_SYSTEM_MOVE`, `DEAL_LOSS_REASON_ADD`,
 `DEAL_LOSS_REASON_UPDATE`, `DEAL_RATE_SET`, `DEAL_RATE_REMOVE`. Resource `deals`.
 
 ## Signals for ValueIQ
@@ -476,3 +579,8 @@ Guidance:
   `days_in_stage` are indexed and filterable.
 - Trajectory can create deals with `POST /deals` and `"source": "TRAJECTORY"`, and
   can mount the `CreateDealDialog` component from `frontend/src/components/deals`.
+- Ask 360IQ: any agent tool that reads deals must call `deals.List` / `deals.Get`
+  (or the HTTP endpoints) **with the asking user's actor** (`deals.ActorFor`), never
+  a system actor, so scope and value masking hold in AI answers too.
+- Overdue and stuck: read `next_step_overdue` and `stuck`, or filter with
+  `overdue=1` / `stuck=1`. Do not compute them again.
