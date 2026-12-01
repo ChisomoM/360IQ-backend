@@ -16,6 +16,7 @@ import (
 
 	"backend/external/clients"
 	"backend/models"
+	"backend/modules/deals"
 	"backend/modules/profiles"
 	"backend/services"
 
@@ -159,6 +160,7 @@ type CreateInput struct {
 	AccountID  uuid.UUID
 	SignerIDs  []uuid.UUID
 	DealID     string
+	DealRef    *uuid.UUID // the linked deal, chosen with the deal picker
 	Title      string
 }
 
@@ -235,10 +237,17 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 		if err != nil {
 			return err
 		}
+		if in.DealRef != nil {
+			ref, err := checkDeal(tx, actor, *in.DealRef, acc.ID)
+			if err != nil {
+				return err
+			}
+			dealID = ref
+		}
 		now := s.Now()
 		c = models.Contract{
 			TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
-			DocumentID:      doc.ID, AccountID: acc.ID, DealID: dealID, Title: title, CreatedBy: actor.UserID,
+			DocumentID:      doc.ID, AccountID: acc.ID, DealID: dealID, DealRef: in.DealRef, Title: title, CreatedBy: actor.UserID,
 			Stage: StageQueued, StageStartedAt: &now, DocumentVersion: doc.Version,
 		}
 		if s.AI == nil || s.Files == nil {
@@ -275,6 +284,9 @@ type UpdateInput struct {
 	Title     *string
 	DealID    *string
 	SignerIDs *[]uuid.UUID
+	// DealRefSet with DealRef links the contract to a deal; with nil it unlinks it
+	DealRefSet bool
+	DealRef    *uuid.UUID
 }
 
 // It returns the names of the fields that changed, for the audit row.
@@ -302,6 +314,16 @@ func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Upd
 				return err
 			}
 			upd["deal_id"], changed = d, append(changed, "deal_id")
+		}
+		if in.DealRefSet {
+			upd["deal_ref"], changed = in.DealRef, append(changed, "deal_ref")
+			if in.DealRef != nil {
+				ref, err := checkDeal(tx, actor, *in.DealRef, c.AccountID)
+				if err != nil {
+					return err
+				}
+				upd["deal_id"] = ref // the typed id follows the picked deal
+			}
 		}
 		if len(upd) > 0 {
 			if err := clean(tx).Model(&models.Contract{}).Where("tenant_id = ? AND id = ?", c.TenantID, c.ID).Updates(upd).Error; err != nil {
@@ -772,4 +794,20 @@ func (s *Service) recompute(tx *gorm.DB, tenantID string, id uuid.UUID) error {
 		"start_date": k.Start, "end_date": k.End, "notice_deadline": k.NoticeDeadline,
 		"next_key_date": k.Next, "next_key_kind": k.NextKind, "dates_confirmed": k.Confirmed, "renewal_type": k.Renewal,
 	}).Error
+}
+
+// checkDeal checks that the actor may see the deal and that it is with the
+// contract's company, and returns the deal's reference.
+func checkDeal(tx *gorm.DB, actor profiles.Actor, dealID, accountID uuid.UUID) (string, error) {
+	if actor.User == nil {
+		return "", invalid("the deal was not found")
+	}
+	d, err := deals.Load(tx, deals.ActorFor(tx, actor), dealID)
+	if err != nil {
+		return "", invalid("the deal was not found")
+	}
+	if d.AccountID != accountID {
+		return "", invalid("the deal is with another company")
+	}
+	return d.Reference, nil
 }
