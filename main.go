@@ -195,7 +195,10 @@ func main() {
 	contractsHandler := contracts.NewHandler(contractService)
 
 	// Deals: the deal record, stages and gates, committee, history and won-deal signals.
+	// ContractIQ and CaptureIQ see deals only through deals.Access.
 	deals.Register()
+	contractService.Deals = deals.Access{}
+	captureService.Deals = deals.Access{}
 	dealsHandler := deals.NewHandler()
 
 	// Phase 3: Users, RBAC, Auth modules

@@ -35,6 +35,23 @@ type Deal struct {
 	CreatedBy         uuid.UUID  `json:"created_by" gorm:"type:uuid;not null"`
 }
 
+// DealAccess is what one person may know about a deal. Other modules
+// (ContractIQ, CaptureIQ) ask for it through a small interface of their own,
+// which modules/deals implements and main wires in, so they never import the
+// deals module or read its tables.
+type DealAccess struct {
+	ID        uuid.UUID
+	Reference string // DEAL-1001: shown even to people who may not open the deal
+	// The fields below are set only when Visible.
+	Visible      bool
+	Title        string
+	AccountID    uuid.UUID
+	ValueVisible bool // may see the amount (deals.view_value)
+}
+
+// MaskedAmount replaces a deal amount for people who may not see values.
+const MaskedAmount = "•••••"
+
 // DealContact is one person on a deal's buying committee.
 type DealContact struct {
 	TenantBaseModel

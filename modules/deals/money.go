@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"backend/models"
 )
 
 // Currencies a deal can be in. ZMW is the default and the base currency.
@@ -20,7 +22,7 @@ const DefaultCurrency = "ZMW"
 const maxMajor = 1e13
 
 // MaskedAmount is shown in place of a value the viewer may not see.
-const MaskedAmount = "•••••"
+const MaskedAmount = models.MaskedAmount
 
 // ValidCurrency reports whether code is one of Currencies.
 func ValidCurrency(code string) bool {

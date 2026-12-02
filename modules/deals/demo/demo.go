@@ -261,6 +261,7 @@ func demoContract(db *gorm.DB, a deals.Actor, acc models.Account, d *models.Deal
 		return err
 	}
 	svc := contracts.NewService(nil, nil, nil, "") // no AI: the terms are entered by hand
+	svc.Deals = deals.Access{}
 	svc.Now = func() time.Time { return now }
 	ref := d.ID
 	c, err := svc.Create(db, a.Actor, contracts.CreateInput{DocumentID: doc.ID, AccountID: acc.ID, DealRef: &ref, Title: "Fleet telematics agreement (demo)"})

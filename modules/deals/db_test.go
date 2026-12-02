@@ -407,7 +407,9 @@ func TestWonDealsBecomeSignals(t *testing.T) {
 		t.Errorf("updated signal: %s", got)
 	}
 	// the capture signals list shows it, masked for people without deals.view_value
-	list, err := captures.NewService(nil, nil, nil).Signals(e.db, e.rep.Actor, nil, &e.company.ID)
+	csvc := captures.NewService(nil, nil, nil)
+	csvc.Deals = deals.Access{}
+	list, err := csvc.Signals(e.db, e.rep.Actor, nil, &e.company.ID)
 	if err != nil || len(list) != 2 {
 		t.Fatalf("signals list: %v %v", list, err)
 	}
@@ -605,6 +607,7 @@ func TestContractsLinkToRealDeals(t *testing.T) {
 	}
 	// the picker refuses a deal with another company
 	svc := contracts.NewService(nil, nil, nil, "")
+	svc.Deals = deals.Access{}
 	if _, err := svc.Update(e.db, e.admin.Actor, mismatch.ID, contracts.UpdateInput{DealRefSet: true, DealRef: &d.ID}); !errors.Is(err, contracts.ErrInvalid) {
 		t.Errorf("deal with another company: %v", err)
 	}

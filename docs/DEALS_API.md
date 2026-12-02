@@ -600,6 +600,13 @@ Guidance:
   a system actor, so scope and value masking hold in AI answers too.
 - Overdue and stuck: read `next_step_overdue` and `stuck`, or filter with
   `overdue=1` / `stuck=1`. Do not compute them again.
+- Modules that Deals builds on (ProfileIQ, CaptureIQ, ContractIQ) never import
+  `modules/deals`. Each declares the small interface it needs and `main.go` wires
+  `deals.Access` in; its `Lookup` returns a `models.DealAccess` (reference, and
+  title, company and value visibility when the person may see the deal). This
+  keeps the dependency one way and those modules usable without deals.
+  `TestLowerModulesDoNotImportDeals` guards it. Modules built on top of deals
+  (Trajectory, FocusIQ, ForecastIQ) call the functions above directly.
 
 ## Review applied
 

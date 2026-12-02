@@ -16,7 +16,6 @@ import (
 
 	"backend/external/clients"
 	"backend/models"
-	"backend/modules/deals"
 	"backend/modules/profiles"
 	"backend/services"
 
@@ -79,6 +78,16 @@ type Service struct {
 	Timeout     time.Duration
 	// Background runs reading work after the request returns; tests run it inline.
 	Background func(func())
+	// Deals links contracts to deals; nil when deals are not set up, and then
+	// contracts cannot be linked to a deal.
+	Deals Deals
+}
+
+// Deals is what ContractIQ needs from the deals module (deals.Access in main).
+type Deals interface {
+	// Lookup returns what actor may know about the deal; found is false when the
+	// tenant has no such deal.
+	Lookup(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (d models.DealAccess, found bool)
 }
 
 // NewService returns a service with production defaults.
@@ -238,7 +247,7 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 			return err
 		}
 		if in.DealRef != nil {
-			ref, err := checkDeal(tx, actor, *in.DealRef, acc.ID)
+			ref, err := s.checkDeal(tx, actor, *in.DealRef, acc.ID)
 			if err != nil {
 				return err
 			}
@@ -318,7 +327,7 @@ func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Upd
 		if in.DealRefSet {
 			upd["deal_ref"], changed = in.DealRef, append(changed, "deal_ref")
 			if in.DealRef != nil {
-				ref, err := checkDeal(tx, actor, *in.DealRef, c.AccountID)
+				ref, err := s.checkDeal(tx, actor, *in.DealRef, c.AccountID)
 				if err != nil {
 					return err
 				}
@@ -802,12 +811,12 @@ func (s *Service) recompute(tx *gorm.DB, tenantID string, id uuid.UUID) error {
 
 // checkDeal checks that the actor may see the deal and that it is with the
 // contract's company, and returns the deal's reference.
-func checkDeal(tx *gorm.DB, actor profiles.Actor, dealID, accountID uuid.UUID) (string, error) {
-	if actor.User == nil {
-		return "", invalid("the deal was not found")
+func (s *Service) checkDeal(tx *gorm.DB, actor profiles.Actor, dealID, accountID uuid.UUID) (string, error) {
+	if s.Deals == nil {
+		return "", invalid("deals are not set up")
 	}
-	d, err := deals.Load(tx, deals.ActorFor(tx, actor), dealID)
-	if err != nil {
+	d, found := s.Deals.Lookup(tx, actor, dealID)
+	if !found || !d.Visible {
 		return "", invalid("the deal was not found")
 	}
 	if d.AccountID != accountID {

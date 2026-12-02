@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"backend/models"
-	"backend/modules/deals"
 	"backend/modules/profiles"
 	"backend/services"
 
@@ -194,19 +193,17 @@ func dateIDStr(id *uuid.UUID) *string {
 }
 
 // dealLink names the linked deal; its title only for people who may see the deal.
-func dealLink(db *gorm.DB, actor profiles.Actor, id *uuid.UUID) *DealLink {
-	if id == nil {
+func (s *Service) dealLink(db *gorm.DB, actor profiles.Actor, id *uuid.UUID) *DealLink {
+	if id == nil || s.Deals == nil {
 		return nil
 	}
-	var d models.Deal
-	if clean(db).Unscoped().Select("id", "reference", "title").Where("tenant_id = ? AND id = ?", actor.TenantID, *id).First(&d).Error != nil {
+	d, found := s.Deals.Lookup(db, actor, *id)
+	if !found {
 		return nil
 	}
 	l := &DealLink{ID: d.ID.String(), Reference: d.Reference}
-	if actor.User != nil {
-		if _, err := deals.Load(db, deals.ActorFor(db, actor), d.ID); err == nil {
-			l.Title, l.Visible = d.Title, true
-		}
+	if d.Visible {
+		l.Title, l.Visible = d.Title, true
 	}
 	return l
 }
@@ -231,7 +228,7 @@ func (s *Service) DetailFor(db *gorm.DB, actor profiles.Actor, id uuid.UUID, rec
 	clean(db).Select("name").Where("tenant_id = ? AND id = ?", actor.TenantID, c.AccountID).First(&company)
 	v := s.view(*c, doc, company.Name, terms, actor.Masked())
 	v.FileHash, v.DocumentVersion = c.FileHash, c.DocumentVersion
-	v.Deal = dealLink(db, actor, c.DealRef)
+	v.Deal = s.dealLink(db, actor, c.DealRef)
 	names := map[uuid.UUID]string{}
 	for _, t := range terms {
 		if t.ReviewedBy != nil {
