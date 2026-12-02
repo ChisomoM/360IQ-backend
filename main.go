@@ -22,6 +22,8 @@ import (
 	"backend/modules/agents/tools"
 	"backend/modules/docknow"
 	"backend/modules/contracts"
+	"backend/modules/deals"
+	dealsdemo "backend/modules/deals/demo"
 	"backend/modules/esign"
 	"backend/modules/profiles"
 	"backend/modules/proposals"
@@ -193,6 +195,13 @@ func main() {
 	contractService := contracts.NewService(contractAI, contractFiles, emailService, cfg.FrontendURL)
 	contractsHandler := contracts.NewHandler(contractService)
 
+	// Deals: the deal record, stages and gates, committee, history and won-deal signals.
+	// ContractIQ and CaptureIQ see deals only through deals.Access.
+	deals.Register()
+	contractService.Deals = deals.Access{}
+	captureService.Deals = deals.Access{}
+	dealsHandler := deals.NewHandler()
+
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
 	// PermissionChecker for future middleware integration.
@@ -344,6 +353,9 @@ func main() {
 	if err := contracts.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run ContractIQ migrations: %v", err)
 	}
+	if err := deals.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run deal migrations: %v", err)
+	}
 	if err := esign.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run e-signature migrations: %v", err)
 	}
@@ -361,6 +373,10 @@ func main() {
 		if cfg.DefaultTenantID != "" {
 			if err := profiles.SeedDemo(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
 				sugar.Warnf("Failed to seed ProfileIQ demo data: %v", err)
+			}
+			// Demo deals on the demo companies (see modules/deals/demo)
+			if err := dealsdemo.Seed(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
+				sugar.Warnf("Failed to seed demo deals: %v", err)
 			}
 		}
 	}
@@ -405,6 +421,7 @@ func main() {
 		proposalsHandler,
 		researchHandler,
 		contractsHandler,
+		dealsHandler,
 	)
 
 	// External signing: send documents and contracts for signature to anyone,

@@ -80,6 +80,8 @@ type ContractView struct {
 	DocumentTitle   string     `json:"document_title"`
 	FileName        string     `json:"file_name"`
 	DealID          string     `json:"deal_id"`
+	DealRef         *string    `json:"deal_ref"` // the linked deal's id; deal_id holds its reference or a typed id
+	Deal            *DealLink  `json:"deal,omitempty"`
 	Stage           string     `json:"stage"`
 	StageMessage    string     `json:"stage_message,omitempty"`
 	ReadMethod      string     `json:"read_method"`
@@ -137,7 +139,7 @@ func (s *Service) view(c models.Contract, doc *models.Document, company string, 
 	status := Status(c, k, hasTerms, s.Now())
 	v := ContractView{
 		ID: c.ID.String(), Title: c.Title, Company: Ref{c.AccountID.String(), company}, DocumentID: c.DocumentID.String(),
-		DealID: c.DealID, Stage: c.Stage, ReadMethod: c.ReadMethod, PageCount: c.PageCount,
+		DealID: c.DealID, DealRef: dateIDStr(c.DealRef), Stage: c.Stage, ReadMethod: c.ReadMethod, PageCount: c.PageCount,
 		Status: status, StatusLabel: StatusLabels[status],
 		StartDate: dateStr(k.Start), TermStart: dateStr(k.TermStart), EndDate: dateStr(k.End), NoticeDeadline: dateStr(k.NoticeDeadline), NextKeyDate: dateStr(k.Next),
 		NextKeyKind: k.NextKind, DatesConfirmed: k.Confirmed, EndWorkedOut: k.EndWorkedOut, Renewed: k.Renewed, RenewalType: k.Renewal,
@@ -179,6 +181,38 @@ func termView(t models.ContractTerm, reviewer string, mask bool) TermView {
 	}
 }
 
+// DealLink is the deal a contract is linked to, as far as the viewer may see it.
+type DealLink struct {
+	ID        string `json:"id"`
+	Reference string `json:"reference"`
+	Title     string `json:"title"`
+	Visible   bool   `json:"visible"`
+}
+
+func dateIDStr(id *uuid.UUID) *string {
+	if id == nil {
+		return nil
+	}
+	s := id.String()
+	return &s
+}
+
+// dealLink names the linked deal; its title only for people who may see the deal.
+func (s *Service) dealLink(db *gorm.DB, actor profiles.Actor, id *uuid.UUID) *DealLink {
+	if id == nil || s.Deals == nil {
+		return nil
+	}
+	d, found := s.Deals.Lookup(db, actor, *id)
+	if !found {
+		return nil
+	}
+	l := &DealLink{ID: d.ID.String(), Reference: d.Reference}
+	if d.Visible {
+		l.Title, l.Visible = d.Title, true
+	}
+	return l
+}
+
 // Detail returns a contract with its terms and signers, and records the view.
 func (s *Service) Detail(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (*ContractView, error) {
 	return s.DetailFor(db, actor, id, true)
@@ -199,6 +233,7 @@ func (s *Service) DetailFor(db *gorm.DB, actor profiles.Actor, id uuid.UUID, rec
 	clean(db).Select("name").Where("tenant_id = ? AND id = ?", actor.TenantID, c.AccountID).First(&company)
 	v := s.view(*c, doc, company.Name, terms, actor.Masked())
 	v.FileHash, v.DocumentVersion = c.FileHash, c.DocumentVersion
+	v.Deal = s.dealLink(db, actor, c.DealRef)
 	names := map[uuid.UUID]string{}
 	for _, t := range terms {
 		if t.ReviewedBy != nil {

@@ -75,6 +75,16 @@ type Service struct {
 	// SetTranscript return the capture as PROCESSING. When nil the AI step runs
 	// before they return. Set it before serving requests.
 	Dispatch Dispatcher
+	// Deals decides who sees won-deal signals; nil when deals are not set up,
+	// and then deal signals are not shown.
+	Deals Deals
+}
+
+// Deals is what CaptureIQ needs from the deals module (deals.Access in main).
+type Deals interface {
+	// Lookup returns what actor may know about the deal; found is false when the
+	// tenant has no such deal.
+	Lookup(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (d models.DealAccess, found bool)
 }
 
 // AIAvailable reports whether a model is configured to read captures.

@@ -157,6 +157,7 @@ func (h *Handler) Create(c echo.Context) error {
 		AccountID  string   `json:"account_id"`
 		SignerIDs  []string `json:"signer_ids"`
 		DealID     string   `json:"deal_id"`
+		DealRef    string   `json:"deal_ref"`
 		Title      string   `json:"title"`
 	}
 	if err := decode(c, &req); err != nil {
@@ -174,12 +175,20 @@ func (h *Handler) Create(c echo.Context) error {
 	if err != nil {
 		return fail(c, err)
 	}
-	ct, err := h.svc.Create(rc.db, rc.actor, CreateInput{DocumentID: docID, AccountID: accID, SignerIDs: signers, DealID: req.DealID, Title: req.Title})
+	in := CreateInput{DocumentID: docID, AccountID: accID, SignerIDs: signers, DealID: req.DealID, Title: req.Title}
+	if strings.TrimSpace(req.DealRef) != "" {
+		ref, err := uuid.Parse(strings.TrimSpace(req.DealRef))
+		if err != nil {
+			return fail(c, invalid("invalid deal"))
+		}
+		in.DealRef = &ref
+	}
+	ct, err := h.svc.Create(rc.db, rc.actor, in)
 	if err != nil {
 		return fail(c, err)
 	}
 	auditRequest(c, "CONTRACT_CREATE", ct.ID, map[string]interface{}{
-		"document_id": ct.DocumentID.String(), "account_id": ct.AccountID.String(), "signers": len(signers), "deal_id_set": ct.DealID != "",
+		"document_id": ct.DocumentID.String(), "account_id": ct.AccountID.String(), "signers": len(signers), "deal_id_set": ct.DealID != "", "deal_ref_set": ct.DealRef != nil,
 	})
 	return h.respond(c, rc, ct.ID, http.StatusCreated)
 }
@@ -215,12 +224,23 @@ func (h *Handler) Update(c echo.Context) error {
 	var req struct {
 		Title     *string   `json:"title"`
 		DealID    *string   `json:"deal_id"`
+		DealRef   *string   `json:"deal_ref"` // "" unlinks the deal
 		SignerIDs *[]string `json:"signer_ids"`
 	}
 	if err := decode(c, &req); err != nil {
 		return fail(c, err)
 	}
 	in := UpdateInput{Title: req.Title, DealID: req.DealID}
+	if req.DealRef != nil {
+		in.DealRefSet = true
+		if v := strings.TrimSpace(*req.DealRef); v != "" {
+			ref, err := uuid.Parse(v)
+			if err != nil {
+				return fail(c, invalid("invalid deal"))
+			}
+			in.DealRef = &ref
+		}
+	}
 	if req.SignerIDs != nil {
 		s, err := ids(*req.SignerIDs)
 		if err != nil {
