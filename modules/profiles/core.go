@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"backend/models"
+	"backend/pkg/zone"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -219,17 +220,9 @@ func dateOnly(t *time.Time) *time.Time {
 	return &d
 }
 
-// lusaka is the business time zone: "today" for job dates is the date in Zambia, not in UTC.
-var lusaka = func() *time.Location {
-	if l, err := time.LoadLocation("Africa/Lusaka"); err == nil {
-		return l
-	}
-	return time.FixedZone("CAT", 2*60*60)
-}()
-
+// today is the date in Zambia ("today" for job dates), as midnight UTC.
 func today() time.Time {
-	n := time.Now().In(lusaka)
-	return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
+	return zone.DayOf(time.Now())
 }
 
 func jsonList(s string) []string {

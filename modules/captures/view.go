@@ -400,6 +400,7 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 	}
 	out := make([]SignalView, 0, len(rows))
 	visible := map[uuid.UUID]bool{}
+	dealSeen := map[uuid.UUID]models.DealAccess{}
 	for _, r := range rows {
 		// a contract signal is shown only to people who may open that contract
 		if r.ContractID != nil {
@@ -413,6 +414,20 @@ func (s *Service) Signals(db *gorm.DB, actor profiles.Actor, contactID, accountI
 			}
 		}
 		val := r.Value
+		if r.OriginKind == models.SignalOriginDeal {
+			// a won deal's signal is shown only to people who may see the deal, its value only with deals.view_value
+			d, seen := dealSeen[r.OriginID]
+			if !seen && s.Deals != nil && actor.User != nil {
+				d, _ = s.Deals.Lookup(db, actor, r.OriginID)
+				dealSeen[r.OriginID] = d
+			}
+			if !d.Visible {
+				continue
+			}
+			if !d.ValueVisible && r.Field == "deal_value" {
+				val = models.MaskedAmount
+			}
+		}
 		if !actor.CanSeeSensitive && keyIsSensitive(r.Field) {
 			val = MaskedValue(r.Field, val)
 		}
