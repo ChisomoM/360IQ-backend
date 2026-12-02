@@ -444,33 +444,19 @@ func Create(db *gorm.DB, a Actor, in CreateInput) (deal *models.Deal, existed bo
 	var d models.Deal
 	err = run(db, func(tx *gorm.DB) error {
 		d = models.Deal{TenantBaseModel: models.TenantBaseModel{TenantID: a.TenantID}, Currency: DefaultCurrency, Competitors: "[]", Source: source, CreatedBy: a.UserID, ClientKey: key}
-		companyID := in.CompanyID
-		mainID := in.MainContactID
+		companyID, mainID := in.CompanyID, in.MainContactID
 		var capture *models.Capture
 		if in.CaptureID != nil {
-			c, err := loadCapture(tx, a, *in.CaptureID)
+			c, err := fromCapture(tx, a, *in.CaptureID, in.AllowDuplicate, &d)
 			if err != nil {
 				return err
 			}
 			capture = c
-			if !in.AllowDuplicate {
-				var open models.Deal
-				if clean(tx).Table("deals AS d").Select("d.id, d.reference").Joins("JOIN deal_stages s ON s.id = d.stage_id").
-					Where("d.tenant_id = ? AND d.lead_capture_id = ? AND s.kind = ? AND d.deleted_at IS NULL", a.TenantID, c.ID, KindOpen).
-					Order("d.created_at").First(&open).Error == nil {
-					return &DuplicateCaptureError{DealID: open.ID, Reference: open.Reference}
-				}
-			}
-			d.Source, d.LeadCaptureID = SourceCapture, &c.ID
 			if companyID == nil {
 				companyID = c.AccountID
 			}
 			if mainID == nil {
 				mainID = c.ContactID
-			}
-			d.LeadSource = c.EventName
-			if d.LeadSource == "" {
-				d.LeadSource = captureLabel(c.Method)
 			}
 		}
 		if companyID == nil {
@@ -537,32 +523,7 @@ func Create(db *gorm.DB, a Actor, in CreateInput) (deal *models.Deal, existed bo
 			}
 			return err
 		}
-		for _, m := range committee {
-			m.TenantID, m.DealID, m.AddedBy = a.TenantID, d.ID, a.UserID
-			if err := clean(tx).Create(&m).Error; err != nil {
-				return err
-			}
-		}
-		if err := clean(tx).Create(historyRow(&d, nil, stage, a.UserID, now, false, "", nil, book)).Error; err != nil {
-			return err
-		}
-		if err := event(tx, a, &d, mainID, "Deal "+d.Reference+" created in "+stage.Name+" by "+actorName(tx, a)+": "+d.Title); err != nil {
-			return err
-		}
-		if capture != nil {
-			// the capture's own timeline entry also belongs to the deal
-			if err := clean(tx).Model(&models.ProfileInteraction{}).
-				Where("tenant_id = ? AND source_ref = ? AND deal_id IS NULL", a.TenantID, capture.ID.String()).
-				Update("deal_id", d.ID).Error; err != nil {
-				return err
-			}
-		}
-		if stage.Kind == KindWon {
-			if err := syncSignals(tx, &d, stage, mainID, a.UserID); err != nil {
-				return err
-			}
-		}
-		return linkTypedContracts(tx, &d)
+		return recordCreated(tx, a, &d, stage, mainID, committee, capture, historyRow(&d, nil, stage, a.UserID, now, false, "", nil, book))
 	})
 	if errors.Is(err, errClientKeyTaken) {
 		// the same create arrived twice at once: the other one made the deal
@@ -577,6 +538,61 @@ func Create(db *gorm.DB, a Actor, in CreateInput) (deal *models.Deal, existed bo
 }
 
 var errClientKeyTaken = errors.New("client key taken")
+
+// fromCapture loads the captured lead a deal starts from and copies its source
+// onto d. A lead that already has an open deal is refused unless allowDuplicate.
+func fromCapture(tx *gorm.DB, a Actor, id uuid.UUID, allowDuplicate bool, d *models.Deal) (*models.Capture, error) {
+	c, err := loadCapture(tx, a, id)
+	if err != nil {
+		return nil, err
+	}
+	if !allowDuplicate {
+		var open models.Deal
+		if clean(tx).Table("deals AS d").Select("d.id, d.reference").Joins("JOIN deal_stages s ON s.id = d.stage_id").
+			Where("d.tenant_id = ? AND d.lead_capture_id = ? AND s.kind = ? AND d.deleted_at IS NULL", a.TenantID, c.ID, KindOpen).
+			Order("d.created_at").First(&open).Error == nil {
+			return nil, &DuplicateCaptureError{DealID: open.ID, Reference: open.Reference}
+		}
+	}
+	d.Source, d.LeadCaptureID = SourceCapture, &c.ID
+	d.LeadSource = c.EventName
+	if d.LeadSource == "" {
+		d.LeadSource = captureLabel(c.Method)
+	}
+	return c, nil
+}
+
+// recordCreated writes what follows a new deal, in its transaction: the
+// committee, the first history row, the timeline entry, the capture's own
+// entry, won-deal signals and links to contracts typed with its reference.
+func recordCreated(tx *gorm.DB, a Actor, d *models.Deal, stage *models.DealStage, mainID *uuid.UUID, committee []models.DealContact, capture *models.Capture, first *models.DealStageChange) error {
+	for _, m := range committee {
+		m.TenantID, m.DealID, m.AddedBy = a.TenantID, d.ID, a.UserID
+		if err := clean(tx).Create(&m).Error; err != nil {
+			return err
+		}
+	}
+	if err := clean(tx).Create(first).Error; err != nil {
+		return err
+	}
+	if err := event(tx, a, d, mainID, "Deal "+d.Reference+" created in "+stage.Name+" by "+actorName(tx, a)+": "+d.Title); err != nil {
+		return err
+	}
+	if capture != nil {
+		// the capture's own timeline entry also belongs to the deal
+		if err := clean(tx).Model(&models.ProfileInteraction{}).
+			Where("tenant_id = ? AND source_ref = ? AND deal_id IS NULL", a.TenantID, capture.ID.String()).
+			Update("deal_id", d.ID).Error; err != nil {
+			return err
+		}
+	}
+	if stage.Kind == KindWon {
+		if err := syncSignals(tx, d, stage, mainID, a.UserID); err != nil {
+			return err
+		}
+	}
+	return linkTypedContracts(tx, d)
+}
 
 func captureLabel(method string) string {
 	switch method {

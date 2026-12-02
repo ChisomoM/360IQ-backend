@@ -16,6 +16,7 @@ import (
 
 	"backend/models"
 	"backend/modules/profiles"
+	"backend/pkg/zone"
 	"backend/services"
 
 	"github.com/google/uuid"
@@ -176,19 +177,8 @@ func audit(tx *gorm.DB, a Actor, action string, id uuid.UUID, details map[string
 	}).Error
 }
 
-// lusaka is the business time zone: days are counted in Zambia, not in UTC.
-var lusaka = func() *time.Location {
-	if l, err := time.LoadLocation("Africa/Lusaka"); err == nil {
-		return l
-	}
-	return time.FixedZone("CAT", 2*60*60)
-}()
-
 // dayOf is the calendar day of t in Lusaka, as midnight UTC.
-func dayOf(t time.Time) time.Time {
-	l := t.In(lusaka)
-	return time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, time.UTC)
-}
+func dayOf(t time.Time) time.Time { return zone.DayOf(t) }
 
 // daysBetween counts whole calendar days (Lusaka) from a to b.
 func daysBetween(a, b time.Time) int {
