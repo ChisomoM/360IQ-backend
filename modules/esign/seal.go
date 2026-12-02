@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"backend/pkg/zone"
+
 	"github.com/go-pdf/fpdf"
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
@@ -365,20 +367,12 @@ func DecodePNGDataURL(s string) ([]byte, error) {
 	return b, nil
 }
 
-// certZone is the business time zone. The certificate shows times there, with
-// the offset written out, so a reader in Zambia sees the time they signed and
-// anyone else can still convert it.
-var certZone = func() *time.Location {
-	if l, err := time.LoadLocation("Africa/Lusaka"); err == nil {
-		return l
-	}
-	return time.FixedZone("CAT", 2*60*60)
-}()
-
+// certTime writes a time in Zambia with the offset spelled out, so a reader in
+// Zambia sees the time they signed and anyone else can still convert it.
 func certTime(t time.Time, seconds bool) string {
 	layout := "2 Jan 2006, 15:04 (UTC-07:00)"
 	if seconds {
 		layout = "2 Jan 2006, 15:04:05 (UTC-07:00)"
 	}
-	return t.In(certZone).Format(layout)
+	return t.In(zone.Lusaka).Format(layout)
 }
