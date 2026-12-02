@@ -24,6 +24,7 @@ import (
 	"backend/modules/contracts"
 	"backend/modules/deals"
 	dealsdemo "backend/modules/deals/demo"
+	"backend/modules/esign"
 	"backend/modules/profiles"
 	"backend/modules/proposals"
 	"backend/modules/research"
@@ -355,6 +356,9 @@ func main() {
 	if err := deals.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run deal migrations: %v", err)
 	}
+	if err := esign.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run e-signature migrations: %v", err)
+	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
 		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
@@ -420,6 +424,22 @@ func main() {
 		dealsHandler,
 	)
 
+	// External signing: send documents and contracts for signature to anyone,
+	// with or without a 360IQ account (docs/EXTERNAL_SIGNING.md).
+	esignService := esign.NewService(db.GetDB(), esign.UploadFiles{Upload: uploadService}, esign.EmailMailer{Email: emailService},
+		esign.DocumentVersions{Docs: documentService}, contractService,
+		esign.NewKeys(cfg.JWTSecret, cfg.ESignSealKeyID, cfg.ESignSealKey, cfg.ESignSealOldKeys), cfg.FrontendURL)
+	if days := intOr(cfg.ESignRetentionDays, 0); days > 0 {
+		esignService.KeepCompleted = time.Duration(days) * 24 * time.Hour
+	}
+	if days := intOr(cfg.ESignRetentionOpen, 0); days > 0 {
+		esignService.KeepIncomplete = time.Duration(days) * 24 * time.Hour
+	}
+	if !esignService.Keys.CanSeal() {
+		sugar.Warn("ESIGN_SEAL_KEY is not set (16+ characters): documents cannot be sent for signature until it is")
+	}
+	router.SetupESign(esign.NewHandler(esignService))
+
 	// Background work runs on River: agent runs, the reaper and periodic sweeps.
 	if err := agentEngine.OpenQueue(context.Background(), db.GetDB(), agents.QueueConfig{}); err != nil {
 		sugar.Fatalf("Failed to open the agent queue: %v", err)
@@ -441,6 +461,10 @@ func main() {
 			if n := contractService.Sweep(db.GetDB()); n > 0 {
 				sugar.Infof("ContractIQ reminders created: %d", n)
 			}
+			// E-signature: expiry, warnings, reminders, unfinished completions, retention
+			if r := esignService.Sweep(db.GetDB()); r != (esign.SweepResult{}) {
+				sugar.Infof("E-signature sweep: %+v", r)
+			}
 		return nil
 	}); err != nil {
 		sugar.Fatalf("Failed to register the media sweep: %v", err)
@@ -452,6 +476,17 @@ func main() {
 		sugar.Fatalf("Failed to register capture processing: %v", err)
 	}
 	captureService.Dispatch = agentEngine.TaskQueue(captures.TaskName)
+	// E-signature completion (seal, new version, contract, copies) runs once per envelope.
+	if err := agentEngine.HandleTask(esign.CompleteTask, agents.TaskOptions{Timeout: 5 * time.Minute}, func(ctx context.Context, t agents.Task) error {
+		id, err := uuid.Parse(t.Key)
+		if err != nil {
+			return nil
+		}
+		return esignService.Complete(db.GetDB(), t.TenantID, id)
+	}); err != nil {
+		sugar.Fatalf("Failed to register e-signature completion: %v", err)
+	}
+	esignService.Queue = agentEngine.TaskQueue(esign.CompleteTask)
 	if err := agentEngine.StartWorkers(context.Background()); err != nil {
 		sugar.Fatalf("Failed to start agent workers: %v", err)
 	}
