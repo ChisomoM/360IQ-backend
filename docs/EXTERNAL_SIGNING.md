@@ -62,3 +62,28 @@ Limits: only PDFs can be sent (fields need pages). The seal is a hash plus serve
 ### Later (note only)
 
 - Deals adds `contracts.deal_ref`; when a contract with a deal is signed, Deals will add a timeline entry. The contract's "Signed" change lives in one function, `contracts.Service.RecordSigned`, so that hook goes there.
+
+## Review applied
+
+What changed in the code after the review, point by point. Code is in `modules/esign` unless noted; the frontend is in `frontend/src/components/esign` and `frontend/src/(public)/sign`.
+
+1. **Pinned version.** `Send` stores `original_version_id`, path, SHA-256 and page count; every read for a signer (`readPinned`) and the seal check the hash. The sender's view has `document_changed`, with "Cancel and resend" (`POST /esign/envelopes/:id/restart`: cancel and copy to a new draft).
+2. **Link scanners.** `OpenLink` changes nothing and sends nothing; codes go out only from "Send me a code". Viewed is set when verification passes (`startSession`); link-only verification is the "Review document" tap.
+3. **Complete once.** Signing and approving lock the envelope row; the last one sets `completed_at` and logs `ALL_SIGNED` in the same transaction, then queues the River task `esign.complete` (unique per envelope). `Complete` runs three recorded steps (`sealed_at`/status, `contract_done_at`, `copies_sent_at`), and the sweep re-queues anything left. Tested with two signers finishing at once.
+4. **Roles.** Decline and reject stop the envelope and email everyone still waiting ("Request withdrawn"). Viewers get their link at send; CCs get nothing until the sealed copy; only signers and approvers form the sequential queue.
+5. **Consent recorded.** `ConsentText`/`PrivacyText` are versioned in `service.go`; the signer sends the versions they saw (a mismatch is refused), the SIGNED/APPROVED event stores both versions and SHA-256s, and the certificate prints them under "What was agreed".
+6. **Email log.** `services/email_service.go` without SMTP logs recipient, subject, body length and a short hash only, for every email. Codes and tokens are never in subjects. Tests: `services/email_service_test.go` and `TestSigningEmailsNeverLogTokenOrCode`.
+7. **One signing system.** Internal users are recipients like anyone else (picked from users or ProfileIQ). "My signatures" lists requests for the signed-in user and opens them in-app (`POST /esign/envelopes/:id/recipients/:rid/session`, verified as `APP_SESSION`, no code). `POST /signatures/request` returns 410 Gone; old requests stay listed and signable. The document page's "Request signature" is replaced by "Send for signature".
+8. **Verify page.** `/sign/verify` hashes the PDF in the browser and calls `POST /public/esign/check` (named `check`, since `/verify` is the code check). It answers sealed or not, when, the envelope reference, and whether the seal HMAC still checks; nothing else.
+9. **Contract signers.** `GET /esign/contract-signers?contract_id=` prefills the recipients; recipients keep `contract_signer_id`, and completion links any others by contact or email.
+10. **Email failures.** An SMTP error on a link email sets the recipient to `EMAIL_FAILED`, logs `EMAIL_FAILED` in the trail and notifies the sender; Resend and Replace email work from that state. Bounces after acceptance are not visible over SMTP.
+11. **Retention.** Each event's chain hash covers a `personal_hash`; the purge (`ESIGN_RETENTION_DAYS` default 2555, `ESIGN_RETENTION_OPEN_DAYS` default 365, defaults to agree with the team) writes `[removed]` and keeps both hashes, and `VerifyChain` still passes (tested). The sealed PDF is a document version and is not purged.
+12. **Seal key.** `ESIGN_SEAL_KEY` (16+ characters) and `ESIGN_SEAL_KEY_ID`, old keys in `ESIGN_SEAL_OLD_KEYS` (`id:key,...`). Each envelope stores `seal_key_id`. Sending is refused without a key, and the server logs a warning at start.
+13. **Non-PDF.** The same sentence in the API (`NotPDF`) and in the Send dialog.
+14. **Mobile.** Checked in headless Chrome at 375 × 812 at 3× pixel ratio: no horizontal scroll, the token removed from the address bar, codes only on tap, "Next field" in reading order, fields placed in page percentages (zoom keeps them right), tap areas of about 48 px, drawn signatures captured at device pixel ratio, sign, then download of the signer's copy and of the sealed copy.
+
+## Running it
+
+- Set `ESIGN_SEAL_KEY` (and `ESIGN_SEAL_KEY_ID`) before sending. Links are keyed from `JWT_SECRET`: rotating it invalidates open links.
+- Sender API: `/api/v1/esign/...` (`documents.sign` to send and manage, `documents.read` to see). Signer API: `/api/v1/public/esign/...`, POST only, token and session in the body, own rate limit.
+- The signing link is `FRONTEND_URL/sign#<token>`; the page reads the fragment and removes it from the address bar.
