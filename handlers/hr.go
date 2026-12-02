@@ -22,6 +22,13 @@ func NewHRHandler(hrService *services.HRService) *HRHandler {
 // ─── Staff Profiles ──────────────────────────────────────────────────────────
 
 // ListStaffProfiles handles GET /api/v1/hr/staff
+// tenantOf is the signed-in tenant. The tenant-scoped db filters reads by it
+// but does not fill it in on create, so every create sets it from here.
+func tenantOf(c echo.Context) string {
+	t, _ := c.Get("tenantID").(string)
+	return t
+}
+
 func (h *HRHandler) ListStaffProfiles(c echo.Context) error {
 	tenantDB, ok := c.Get("db").(*gorm.DB)
 	if !ok || tenantDB == nil {
@@ -55,6 +62,7 @@ func (h *HRHandler) CreateStaffProfile(c echo.Context) error {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
 
+	profile.TenantID = tenantOf(c)
 	if err := h.hrService.CreateStaffProfile(tenantDB, &profile); err != nil {
 		return c.JSON(http.StatusInternalServerError, response.Error(err.Error()))
 	}
@@ -180,8 +188,9 @@ func (h *HRHandler) CreateLeaveRequest(c echo.Context) error {
 	if err := c.Bind(&req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
 	}
-	// Always set the staff_id from the authenticated user
+	// Always set the staff_id and tenant from the session, never from the body
 	req.StaffID = userID
+	req.TenantID = tenantOf(c)
 
 	if err := h.hrService.CreateLeaveRequest(tenantDB, &req); err != nil {
 		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
