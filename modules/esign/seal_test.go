@@ -70,3 +70,13 @@ func TestSealPDF(t *testing.T) {
 		_ = os.WriteFile(p, out, 0o644)
 	}
 }
+
+func TestCertificateTimesAreInZambiaWithTheOffset(t *testing.T) {
+	at := time.Date(2026, 12, 2, 4, 1, 30, 0, time.UTC)
+	if got := certTime(at, false); got != "2 Dec 2026, 06:01 (UTC+02:00)" {
+		t.Errorf("certTime = %q", got)
+	}
+	if got := certTime(at, true); got != "2 Dec 2026, 06:01:30 (UTC+02:00)" {
+		t.Errorf("certTime with seconds = %q", got)
+	}
+}

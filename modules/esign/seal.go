@@ -229,7 +229,7 @@ func buildCertificate(c Certificate, size types.Dim) ([]byte, error) {
 		kv("Sent by", c.Sender)
 	}
 	kv("Envelope", c.EnvelopeID)
-	kv("Completed", c.Completed.UTC().Format("2 Jan 2006, 15:04 MST"))
+	kv("Completed", certTime(c.Completed, false))
 	kv("Original SHA-256", c.OriginalHash)
 	pdf.Ln(10)
 
@@ -248,7 +248,7 @@ func buildCertificate(c Certificate, size types.Dim) ([]byte, error) {
 		pdf.SetTextColor(70, 70, 70)
 		at := ""
 		if s.At != nil {
-			at = s.At.UTC().Format("2 Jan 2006, 15:04 MST")
+			at = certTime(*s.At, false)
 		}
 		line := s.Status
 		if at != "" {
@@ -290,7 +290,7 @@ func buildCertificate(c Certificate, size types.Dim) ([]byte, error) {
 	for _, e := range c.Events {
 		pdf.SetFont("Helvetica", "B", 8)
 		pdf.SetTextColor(20, 20, 20)
-		pdf.MultiCell(cw, 11, tr(e.When.UTC().Format("2 Jan 2006, 15:04:05 MST")+"  "+e.Event+"  "+e.Who), "", "L", false)
+		pdf.MultiCell(cw, 11, tr(certTime(e.When, true)+"  "+e.Event+"  "+e.Who), "", "L", false)
 		pdf.SetFont("Helvetica", "", 7)
 		pdf.SetTextColor(90, 90, 90)
 		var parts []string
@@ -363,4 +363,22 @@ func DecodePNGDataURL(s string) ([]byte, error) {
 		return nil, errors.New("the signature must be a PNG image")
 	}
 	return b, nil
+}
+
+// certZone is the business time zone. The certificate shows times there, with
+// the offset written out, so a reader in Zambia sees the time they signed and
+// anyone else can still convert it.
+var certZone = func() *time.Location {
+	if l, err := time.LoadLocation("Africa/Lusaka"); err == nil {
+		return l
+	}
+	return time.FixedZone("CAT", 2*60*60)
+}()
+
+func certTime(t time.Time, seconds bool) string {
+	layout := "2 Jan 2006, 15:04 (UTC-07:00)"
+	if seconds {
+		layout = "2 Jan 2006, 15:04:05 (UTC-07:00)"
+	}
+	return t.In(certZone).Format(layout)
 }
