@@ -1,6 +1,6 @@
 # AI and documents guide
 
-This describes the code as of 29 November 2026. When wiring in `main.go` changes, update the "Not wired yet" notes.
+This describes the code as of 30 November 2026. When wiring in `main.go` changes, update the "Not wired yet" notes.
 
 ## In plain English
 
@@ -10,7 +10,8 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 - If no Claude key is set, the app still starts. AI endpoints answer "not configured" and captures are kept for manual review.
 - If no Whisper server is set, voice capture is unavailable.
 - Anything the AI suggests as a "proposal" waits for a person to approve or deny it.
-- ResearchIQ researches a company on the web and in its documents, within spending limits, and suggests updates.
+- ResearchIQ writes a report on a company from the web and from documents, within spending limits, suggests record updates, and says what the findings mean for your business.
+- ContractIQ reads contracts with Claude.
 
 ## Technical overview
 
@@ -23,7 +24,8 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 | Proposals | `modules/proposals` | Review lifecycle for AI suggestions |
 | Captures | `modules/captures` | Leads from a form, card photo, voice debrief or note |
 | Agent runtime | `modules/agents` | Durable runs queued with River on Postgres |
-| ResearchIQ | `modules/research` | The company research agent and its approval hooks |
+| ResearchIQ | `modules/research` | The research report, its section agents and approval hooks |
+| ContractIQ | `modules/contracts` | Contract reading, key dates and reminders |
 
 ## Configuration
 
@@ -39,9 +41,9 @@ This describes the code as of 29 November 2026. When wiring in `main.go` changes
 | `WHISPER_BASE_URL` | Address of the Whisper server | Voice capture is unavailable |
 | `WHISPER_MODEL` | Transcription model | `Systran/faster-whisper-small` |
 | `WHISPER_API_KEY` | Bearer token, if the server needs one | No token is sent |
-| `RESEARCH_AUTO_ON_CREATE` | Start research when a user creates a company | `true` |
-| `RESEARCH_RUN_CAP_USD` | Most one research run may spend | 1.50 |
-| `RESEARCH_COMPANY_CAP_USD` | Most one company may spend in 30 days | 5.00 |
+| `RESEARCH_AUTO_ON_CREATE` | Start research when a user creates a company or confirms a capture for one | `true` |
+| `RESEARCH_RUN_CAP_USD` | Most one research report may spend, over all its sections | 3.00 |
+| `RESEARCH_COMPANY_CAP_USD` | Most one company may spend in 30 days | 10.00 |
 
 ## Claude port (`internal/llm`)
 
@@ -164,33 +166,58 @@ In plain English: the AI suggests, with a stated confidence and its sources. A p
 
 `main.go` builds the engine, opens the River queue and starts the workers. The queue also runs capture processing. A periodic job (`captures.media_sweep`, every 10 minutes) removes capture files that are due for deletion. Tenant ids must be UUIDs for agent runs (capture processing accepts any tenant id). To move a tenant to a UUID, see `doc/runbooks/tenant-id-migration.md` at the project root.
 
-`modules/agents/tools` registers read tools over company and person profiles and over documents, each limited to what the run's user may see. It also provides a builder for propose tools and the web access settings that block social media. No tool writes data directly.
+`modules/agents/tools` registers read tools over company and person profiles and over documents, each limited to what the run's user may see. It also provides a builder for propose tools and the web access settings: social sites either blocked entirely, or shown in search results but never fetched. No tool writes data directly.
 
 Model calls a tool makes itself, such as reading a scanned page, are counted in the run's budget and cost.
 
-The registered agent is `research.company`.
+The registered agents are `research.brief`, `research.company`, `research.people`, `research.news`, `research.risk` and `research.social`. The queue runs 6 agent runs at once, at most 3 per tenant.
 
 ## ResearchIQ (`modules/research`)
 
-In plain English: from a company's page, a user starts research. The agent reads the record, searches the web, reads linked documents and makes suggestions with sources and its own confidence. Only a person's approval writes anything.
+In plain English: one research request makes a report with six parts: the company, the people, latest news, risks and scandals, social headlines, and "For you", which says what the findings mean for your business. Each finding shows its sources. Suggested changes to records, including contact details, wait for a person to approve them.
+
+| Section | Share of the report budget | Searches / fetches | Reads |
+|---|---|---|---|
+| `company` | 20% | 8 / 8 | Web, documents, public record fields |
+| `people` | 24% | 10 / 8 | Web, linked people, PEP check |
+| `news` | 20% | 8 / 6 | Web |
+| `risk` | 16% | 8 / 6 | Web |
+| `social` | 10% | 8 / 2 | Search headlines from social sites. Social pages are never fetched |
+| `brief` ("For you") | 10% | none | Findings and CRM. Notes, needs, history and signals only if the starter has `profiles.view_sensitive` |
+
+- The five web sections run side by side. The brief starts after they end, and is skipped if the report was cancelled or nothing was found.
+- Web sections never receive CRM notes, needs, history or contact details, because they can put text into web searches.
+- A finding whose quote is not in the stored page text is refused. A finding from a source with no readable text (search results, social) is stored as not verified.
+- The brief learns about your business from the organisation name, the onboarding industries and the "About your business" text. No industry is hard coded.
+- Research starts by itself when a company is created, and when a capture with a company is confirmed if no report was made in the last 30 days.
+- One unfinished report per company. No report starts with less than 0.50 USD left under the company cap.
 
 | Method and path (under `/api/v1/research`) | Permission |
 |---|---|
-| `GET /companies/:id` | `profiles.view` |
-| `POST /companies/:id/runs` | `profiles.manage` |
-| `GET /runs/:id` | `profiles.view` |
-| `POST /runs/:id/cancel` | `profiles.view`, and only the starter or an admin |
+| `GET /companies/:id` (newest report, history, spend) | `profiles.view` |
+| `POST /companies/:id/runs` (start a report) | `profiles.manage` |
+| `GET /reports/:id` | `profiles.view` |
+| `POST /reports/:id/cancel` | `profiles.view`, and only the starter or an admin |
+| `GET /runs/:id` (one section's log) | `profiles.view` |
+| `GET /settings` | `profiles.view` |
+| `PUT /settings` (`about`) | `system.settings` |
 
 | Suggestion type | Needed to decide it |
 |---|---|
 | `research.field`, `research.person`, `research.signal` | `profiles.manage` |
-| `research.note` (background and reputation notes) | `profiles.view_sensitive` |
+| `research.contact` (email, phone, job title, LinkedIn profile) | `profiles.view_sensitive` |
+| `research.note` (only suggestions made before reports) | `profiles.view_sensitive` |
 | `research.pep` (possible politically exposed person) | `research.pep`, plus a reviewer note |
 
-- One active run per company. A run is limited by turns, tool calls, searches, fetches, tokens, time and money.
-- People without `research.pep` do not see PEP suggestions, and in a run that checked for one they see no web search or fetch details.
+- Without `profiles.view_sensitive`, the brief is hidden and contact details in findings are masked.
+- Findings citing a document the viewer cannot open are left out.
+- People without `research.pep` do not see PEP suggestions, or the searches and summary of a run that checked for one.
 - Reviewing suggestions also needs `documents.read`.
-- Full contract: `doc/plans/research-api-contract.md` at the project root.
+- Full contract: `doc/plans/research-report-contract.md` at the project root.
+
+## ContractIQ (`modules/contracts`)
+
+Contracts are read by Claude on the extract model, with PDF and image files sent as they are. The call is marked sensitive and recorded as `contracts.read`.
 
 ## Tracing and cost reports
 

@@ -8,11 +8,125 @@ import (
 	"time"
 
 	"backend/models"
+	"backend/modules/agents"
 	"backend/modules/agents/tools"
+	"backend/modules/profiles"
 	"backend/modules/proposals"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
+
+// Run is one section run as the API shows it (GET /runs/:id).
+type Run struct {
+	ID            uuid.UUID  `json:"id"`
+	Status        string     `json:"status"`
+	StopReason    string     `json:"stop_reason"`
+	Message       string     `json:"message"`
+	Reason        string     `json:"reason"`
+	Focus         string     `json:"focus"`
+	Trigger       string     `json:"trigger"`
+	StartedBy     uuid.UUID  `json:"started_by"`
+	StartedByName string     `json:"started_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+	StartedAt     *time.Time `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
+	CostMicroUSD  int64      `json:"cost_micro_usd"`
+	Searches      int64      `json:"searches"`
+	Fetches       int64      `json:"fetches"`
+	ProposalCount int64      `json:"proposal_count"`
+	CanCancel     bool       `json:"can_cancel"`
+}
+
+// runMessage is the plain-English outcome of a finished run.
+func runMessage(status, stop string) string {
+	switch agents.RunStatus(status) {
+	case agents.RunSucceeded:
+		return "This part of the research finished."
+	case agents.RunCancelled:
+		return "This part of the research was cancelled."
+	case agents.RunReduced, agents.RunFailed:
+		return sectionMessage(agents.RunStatus(status), stop)
+	}
+	return ""
+}
+
+// runViews converts runs for the viewer. Suggestion counts leave out types
+// the viewer may not see. Runs are cancelled through their report, so
+// can_cancel is always false here.
+func (s *Service) runViews(db *gorm.DB, v *viewer, runs []models.AgentRun) ([]Run, error) {
+	out := make([]Run, 0, len(runs))
+	if len(runs) == 0 {
+		return out, nil
+	}
+	ids := make([]uuid.UUID, 0, len(runs))
+	users := []uuid.UUID{}
+	for _, r := range runs {
+		ids = append(ids, r.ID)
+		users = append(users, r.StartedBy)
+	}
+	type countRow struct {
+		RunID uuid.UUID
+		N     int64
+	}
+	var counts []countRow
+	q := clean(db).Model(&models.Proposal{}).Select("run_id, COUNT(*) AS n").
+		Where("tenant_id = ? AND run_id IN ? AND feature = ?", v.actor.TenantID, ids, Feature)
+	if !v.pep {
+		q = q.Where("type <> ?", TypePEP)
+	}
+	if !v.sensitive {
+		q = q.Where("type NOT IN ?", []string{TypeNote, TypeContact})
+	}
+	if err := q.Group("run_id").Scan(&counts).Error; err != nil {
+		return nil, err
+	}
+	byRun := map[uuid.UUID]int64{}
+	for _, c := range counts {
+		byRun[c.RunID] = c.N
+	}
+	names, err := userNames(db, v.actor.TenantID, users)
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range runs {
+		in, _ := readInput(r.Input)
+		var sp agents.Spent
+		_ = json.Unmarshal([]byte(r.Spent), &sp)
+		trigger := in.Trigger
+		if trigger == "" {
+			trigger = TriggerManual
+		}
+		out = append(out, Run{
+			ID: r.ID, Status: r.Status, StopReason: r.StopReason, Message: runMessage(r.Status, r.StopReason),
+			Reason: r.Reason, Focus: in.Focus, Trigger: trigger, StartedBy: r.StartedBy, StartedByName: names[r.StartedBy],
+			CreatedAt: r.CreatedAt, StartedAt: r.StartedAt, FinishedAt: r.FinishedAt, CostMicroUSD: r.CostMicro,
+			Searches: sp.Searches, Fetches: sp.Fetches, ProposalCount: byRun[r.ID],
+		})
+	}
+	return out, nil
+}
+
+// GetRun returns one section run with its log, as the viewer may see it.
+func (s *Service) GetRun(db *gorm.DB, actor profiles.Actor, runID uuid.UUID) (*Run, []Step, error) {
+	if !actorOK(actor) {
+		return nil, nil, ErrNotFound
+	}
+	run, err := loadRun(db, actor.TenantID, runID)
+	if err != nil {
+		return nil, nil, err
+	}
+	v := s.newViewer(db, actor)
+	views, err := s.runViews(db, v, []models.AgentRun{*run})
+	if err != nil {
+		return nil, nil, err
+	}
+	steps, err := s.steps(db, v, run)
+	if err != nil {
+		return nil, nil, err
+	}
+	return &views[0], steps, nil
+}
 
 // Step kinds in the run log.
 const (
@@ -236,6 +350,20 @@ func (s *Service) toolStep(st *Step, r models.AgentStep, v *viewer) {
 		}
 		st.Kind, st.Title = StepProposal, "Suggested a possible politically exposed person match"
 		st.Detail = proposeDetail(r)
+	case ToolContact:
+		// the step never shows the email address or phone number
+		st.Kind, st.Title = StepProposal, "Suggested contact details"
+		st.Detail = proposeDetail(r)
+	case ToolFinding:
+		// the step kinds of the run log are unchanged, so a finding is a NOTE
+		st.Kind, st.Title = StepNote, "Recorded a finding"
+		st.Sources = sourcesFor(r.Sources, v)
+		st.Detail = findingDetail(r)
+	case ToolBrief:
+		st.Kind, st.Title = StepNote, "Wrote the summary for you"
+		if r.IsError {
+			st.Detail = "Not saved: the summary did not pass the checks."
+		}
 	default:
 		st.Kind, st.Title = StepNote, "Used a tool"
 	}
@@ -263,6 +391,19 @@ func proposeDetail(r models.AgentStep) string {
 		return "Not allowed in this run."
 	case r.IsError:
 		return "Not stored: the suggestion did not pass the checks."
+	}
+	return ""
+}
+
+// findingDetail reads the outcome report_finding wrote in its summary.
+func findingDetail(r models.AgentStep) string {
+	switch {
+	case strings.Contains(r.Summary, ": recorded"):
+		return "Added to the report."
+	case strings.Contains(r.Summary, ": already recorded"):
+		return "Already in the report."
+	case r.IsError:
+		return "Not recorded: the finding did not pass the checks."
 	}
 	return ""
 }

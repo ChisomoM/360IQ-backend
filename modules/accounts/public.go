@@ -1,9 +1,12 @@
 package accounts
 
 import (
+	"context"
+
 	"backend/global"
 	"backend/modules/profiles"
 
+	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
 	"gorm.io/gorm"
 )
@@ -27,8 +30,19 @@ type Service interface {
 	DeleteBusinessUnit(db *gorm.DB, id string) error
 }
 
+// CompanyCreatedHook is told about a company the accounts API has created. It
+// has the same signature as profiles.Handler.OnCompanyCreated.
+type CompanyCreatedHook = func(ctx context.Context, db *gorm.DB, actor profiles.Actor, companyID uuid.UUID)
+
 // Handler defines the public HTTP entry points.
 type Handler interface {
+	// SetOnCompanyCreated sets the hook CreateAccount calls after it really
+	// created a company (not when it matched an existing one or found possible
+	// duplicates). db is a clean session. The hook must return quickly; a panic
+	// in it is recovered so the create request still succeeds. Set it before
+	// serving requests; nil switches it off.
+	SetOnCompanyCreated(hook CompanyCreatedHook)
+
 	CreateAccount(c echo.Context) error
 	GetAccount(c echo.Context) error
 	ListAccounts(c echo.Context) error

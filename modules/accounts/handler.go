@@ -16,10 +16,34 @@ import (
 )
 
 type handler struct {
-	service Service
+	service          Service
+	onCompanyCreated CompanyCreatedHook
 }
 
 var _ Handler = (*handler)(nil)
+
+// SetOnCompanyCreated implements Handler.
+func (h *handler) SetOnCompanyCreated(hook CompanyCreatedHook) { h.onCompanyCreated = hook }
+
+// companyCreated calls the hook for a company that CreateAccount really
+// created, without letting it fail the request.
+func (h *handler) companyCreated(c echo.Context, db *gorm.DB, tenantID string, dto *AccountDTO) {
+	if h.onCompanyCreated == nil || dto == nil || dto.LinkedExisting {
+		return
+	}
+	id, err := uuid.Parse(dto.ID)
+	if err != nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			c.Logger().Errorf("accounts: company created hook panicked")
+		}
+	}()
+	actor := actorOf(c)
+	actor.TenantID = tenantID
+	h.onCompanyCreated(c.Request().Context(), db.Session(&gorm.Session{NewDB: true}), actor, id)
+}
 
 // Masking. Viewers without profiles.view_sensitive get phone, email, notes and
 // similar values masked in every response, and can never write a masked value back.
@@ -106,6 +130,7 @@ func (h *handler) CreateAccount(c echo.Context) error {
 	if err != nil {
 		return writeFailure(c, err)
 	}
+	h.companyCreated(c, dbConn, tenantID, dto)
 	if !profiles.ViewerCanSeeSensitive(c) {
 		maskAccountDTO(dto)
 	}

@@ -69,7 +69,10 @@ type Spent struct {
 // passes the remaining search and fetch budget as max_uses on every turn.
 type WebAccess struct {
 	AllowedDomains []string
-	BlockedDomains []string // social platforms are always blocked in addition
+	BlockedDomains []string // social platforms are always blocked in addition, unless SocialSearch is set
+	// SocialSearch lets social platforms appear in web_search results. They are
+	// still never fetched. It cannot be combined with AllowedDomains.
+	SocialSearch bool
 }
 
 // Definition describes an agent. Features register definitions at startup.

@@ -1,15 +1,26 @@
-// Package research is ResearchIQ, the first agent: it researches one company
-// on the web and in the company's documents, within hard limits, and turns
-// what it finds into proposals that a person edits, approves or denies.
+// Package research is ResearchIQ. One research request makes a report on a
+// company. The report has sections; each section is its own agent run with
+// its own budget:
 //
-// Only approval writes anything. The approval hooks in this package write
+//   - five web sections (company, people, news, risk, social) search the web
+//     and record findings with sources, and suggest record changes as
+//     proposals that a person edits, approves or denies;
+//   - the "For you" brief starts once the web sections have ended. It has no
+//     web tools and reads the findings and what the CRM holds, to say what the
+//     findings mean for the user's own business.
+//
+// Section agents with web access never receive CRM notes, needs, history or
+// contact details, because they can put text into web searches. Only the
+// brief reads those, and only when the starting user may see them.
+//
+// Only approval writes records. The approval hooks in this package write
 // through profiles with source RESEARCH and record approved facts as lead
 // signals with origin RESEARCH.
 //
 // The AI's confidence is advisory. No code in this package reads it to decide
 // anything; it is only stored and shown.
 //
-// Ownership (Wave 4): S1.
+// Ownership (Wave 4b): B1, except contact.go (B2).
 package research
 
 import (
@@ -31,12 +42,16 @@ import (
 
 // Names and codes.
 const (
+	// AgentName is the company section's agent (the name research had before
+	// it had sections).
 	AgentName = "research.company"
 	Feature   = "research"
 
 	// PermPEP is needed to review politically exposed person matches and to see
-	// any trace of them in run logs.
+	// any trace of them in run logs and reports.
 	PermPEP = "research.pep"
+	// PermSettings is needed to change the research settings.
+	PermSettings = "system.settings"
 
 	// Proposal types.
 	TypeField  = "research.field"
@@ -45,7 +60,9 @@ const (
 	TypePEP    = "research.pep"
 	// TypeNote suggests background or reputation notes. Those fields are
 	// sensitive on the company record, so only people who may see them there
-	// may see or decide the suggestion.
+	// may see or decide the suggestion. No section proposes notes any more
+	// (sections never read recorded notes); the type stays for suggestions
+	// made before.
 	TypeNote = "research.note"
 
 	// Propose tool names.
@@ -55,22 +72,28 @@ const (
 	ToolPEP    = "propose_pep_match"
 	ToolNote   = "propose_company_note"
 
+	// Report tools.
+	ToolFinding = "report_finding"
+	ToolBrief   = "save_brief"
+
 	// Run triggers.
 	TriggerManual         = "MANUAL"
 	TriggerCompanyCreated = "COMPANY_CREATED"
+	TriggerCapture        = "CAPTURE"
 
 	// SubjectAccount is the subject kind of every research run and proposal.
 	SubjectAccount = "ACCOUNT"
 
-	// PeriodDays is the window of the per-company spending cap.
+	// PeriodDays is the window of the per-company spending cap, and of the
+	// "researched recently" check before research starts after a capture.
 	PeriodDays = 30
 
 	// maxTextRunes bounds reason and focus.
 	maxTextRunes = 500
 
-	// minRunMicroUSD: below this much left under the company cap, a new run
-	// would stop after its first turn, so it is not started.
-	minRunMicroUSD int64 = 20_000
+	// minReportMicroUSD: a report is not started with less than this left
+	// under the company cap.
+	minReportMicroUSD int64 = 500_000
 )
 
 // Errors returned by the service. The handler maps them to HTTP statuses.
@@ -81,7 +104,7 @@ var (
 	ErrAlreadyRunning = errors.New("research is already running for this company")
 	ErrSpendCap       = errors.New("this company has reached its research spending limit for the last 30 days")
 	ErrInvalid        = errors.New("invalid request")
-	ErrFinished       = errors.New("this research run has already finished")
+	ErrFinished       = errors.New("this research has already finished")
 )
 
 func invalidf(format string, args ...any) error {
@@ -90,20 +113,21 @@ func invalidf(format string, args ...any) error {
 
 // Config holds the research settings.
 type Config struct {
-	// AutoOnCreate starts research when a user creates a company through the
-	// profiles API (RESEARCH_AUTO_ON_CREATE).
+	// AutoOnCreate starts research when a user creates a company, and when a
+	// capture with a company is confirmed (RESEARCH_AUTO_ON_CREATE).
 	AutoOnCreate bool
-	// RunCapMicroUSD is the most one run may spend (RESEARCH_RUN_CAP_USD).
+	// RunCapMicroUSD is the most one report may spend, over all its sections
+	// (RESEARCH_RUN_CAP_USD).
 	RunCapMicroUSD int64
 	// CompanyCapMicroUSD is the most research may spend on one company in
-	// PeriodDays days (RESEARCH_COMPANY_CAP_USD).
+	// PeriodDays days, over all research agents (RESEARCH_COMPANY_CAP_USD).
 	CompanyCapMicroUSD int64
 }
 
-// DefaultConfig is the contract's defaults: auto start on, 1.50 USD per run,
-// 5.00 USD per company in 30 days.
+// DefaultConfig is the contract's defaults: auto start on, 3.00 USD per
+// report, 10.00 USD per company in 30 days.
 func DefaultConfig() Config {
-	return Config{AutoOnCreate: true, RunCapMicroUSD: 1_500_000, CompanyCapMicroUSD: 5_000_000}
+	return Config{AutoOnCreate: true, RunCapMicroUSD: 3_000_000, CompanyCapMicroUSD: 10_000_000}
 }
 
 // ConfigFromEnv reads RESEARCH_AUTO_ON_CREATE, RESEARCH_RUN_CAP_USD and
@@ -156,7 +180,8 @@ type Service struct {
 	engine *agents.Engine
 	// Now is the clock; nil means time.Now.
 	Now func() time.Time
-	// Log receives background errors (auto start); nil means slog.Default().
+	// Log receives background errors (auto start, brief start); nil means
+	// slog.Default().
 	Log *slog.Logger
 
 	hasDocs bool // the document read tools are registered
@@ -191,14 +216,13 @@ func clean(db *gorm.DB) *gorm.DB { return db.Session(&gorm.Session{NewDB: true})
 
 // Availability says whether research can run for the tenant, and why not.
 func (s *Service) Availability(tenantID string) (bool, string) {
-	if s == nil || s.engine == nil || s.engine.LLM == nil || !s.engine.LLM.Configured() {
+	if s == nil || s.engine == nil || s.engine.LLM == nil || !s.engine.LLM.Configured() || s.engine.Registry == nil {
 		return false, "Research is not set up on this server."
 	}
-	if s.engine.Registry == nil {
-		return false, "Research is not set up on this server."
-	}
-	if _, ok := s.engine.Registry.Agent(AgentName); !ok {
-		return false, "Research is not set up on this server."
+	for _, name := range agentNames() {
+		if _, ok := s.engine.Registry.Agent(name); !ok {
+			return false, "Research is not set up on this server."
+		}
 	}
 	if _, err := uuid.Parse(tenantID); err != nil {
 		return false, "Research is not available for this organisation yet."
@@ -219,14 +243,12 @@ func (s *Service) allowed(db *gorm.DB, userID uuid.UUID, code string) bool {
 	return ok
 }
 
-// readTools are the registered read tools the agent uses. Contact details are
-// never returned by any of them.
-func readTools(withDocs bool) []string {
-	out := []string{tools.NameGetCompany, tools.NameListPeople, tools.NameMatchPerson}
-	if withDocs {
-		out = append(out, tools.DocumentToolNames...)
+// documentTools are the document read tools, when they are registered.
+func (s *Service) documentTools() []string {
+	if !s.hasDocs {
+		return nil
 	}
-	return out
+	return append([]string(nil), tools.DocumentToolNames...)
 }
 
 // actorOK is a complete actor in one tenant.

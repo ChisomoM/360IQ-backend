@@ -184,10 +184,7 @@ func main() {
 
 	// ContractIQ: the contract layer on documents. It reads files with the same AI
 	// client as CaptureIQ and from the same storage as the document flow.
-	var contractAI contracts.AI
-	if captureAI != nil {
-		contractAI = captureAI
-	}
+	contractAI := contracts.NewClaudeAI(llmClient)
 	var contractFiles contracts.Files
 	if minioClient != nil {
 		contractFiles = contracts.UploadFiles{Upload: uploadService}
@@ -258,7 +255,11 @@ func main() {
 	if err := researchService.Register(); err != nil {
 		sugar.Fatalf("Failed to register research: %v", err)
 	}
+	// Research starts by itself for a new company, however it was created, and
+	// for the company of a confirmed capture.
 	profilesHandler.OnCompanyCreated = researchService.OnCompanyCreated
+	accountHandler.SetOnCompanyCreated(researchService.OnCompanyCreated)
+	captureService.OnCompanyCaptured = researchService.OnCompanyCaptured
 	researchHandler := research.NewHandler(researchService)
 
 	signatureService := services.NewSignatureService(emailService)
@@ -346,6 +347,9 @@ func main() {
 	if err := contracts.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run ContractIQ migrations: %v", err)
 	}
+	if err := research.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run ResearchIQ migrations: %v", err)
+	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
 		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
@@ -407,7 +411,9 @@ func main() {
 	)
 
 	// Background work runs on River: agent runs, the reaper and periodic sweeps.
-	if err := agentEngine.OpenQueue(context.Background(), db.GetDB(), agents.QueueConfig{}); err != nil {
+	// One research report is five section runs at once and then the brief, so
+	// the limits leave room for that beside other work.
+	if err := agentEngine.OpenQueue(context.Background(), db.GetDB(), agents.QueueConfig{MaxWorkers: 6, PerTenantLimit: 3}); err != nil {
 		sugar.Fatalf("Failed to open the agent queue: %v", err)
 	}
 	// Files of finished captures are deleted by this sweep (failed deletes are retried)

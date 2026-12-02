@@ -218,7 +218,7 @@ func buildParams(req TurnRequest, model string) (anthropic.BetaMessageNewParams,
 	tools := make([]anthropic.BetaToolUnionParam, 0, len(req.Tools)+2)
 	tools = append(tools, req.Tools...)
 	if s := req.Server; s != nil {
-		if len(s.AllowedDomains) > 0 && len(s.BlockedDomains) > 0 {
+		if len(s.AllowedDomains) > 0 && (len(s.BlockedDomains) > 0 || len(s.FetchBlockedDomains) > 0) {
 			return p, fatalf("anthropic: allowed and blocked domains are mutually exclusive")
 		}
 		if s.MaxSearches > 0 {
@@ -229,11 +229,15 @@ func buildParams(req TurnRequest, model string) (anthropic.BetaMessageNewParams,
 			}})
 		}
 		if s.MaxFetches > 0 {
+			blocked := s.BlockedDomains
+			if len(s.FetchBlockedDomains) > 0 {
+				blocked = s.FetchBlockedDomains
+			}
 			fetch := &anthropic.BetaWebFetchTool20260209Param{
 				MaxUses:          anthropic.Int(s.MaxFetches),
 				MaxContentTokens: anthropic.Int(maxFetchContentTokens),
 				AllowedDomains:   s.AllowedDomains,
-				BlockedDomains:   s.BlockedDomains,
+				BlockedDomains:   blocked,
 			}
 			// the API rejects citations together with an output schema
 			if req.OutputSchema == nil {
@@ -255,6 +259,11 @@ func buildParams(req TurnRequest, model string) (anthropic.BetaMessageNewParams,
 		}
 	}
 	p.System = system
+	if req.CacheMessages {
+		// automatic caching: the API places a breakpoint on the last block, so
+		// the next turn of a long run reads the earlier conversation from cache
+		p.CacheControl = anthropic.NewBetaCacheControlEphemeralParam()
+	}
 
 	if len(tools) > 0 {
 		p.Tools = tools

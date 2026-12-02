@@ -75,6 +75,28 @@ type Service struct {
 	// SetTranscript return the capture as PROCESSING. When nil the AI step runs
 	// before they return. Set it before serving requests.
 	Dispatch Dispatcher
+	// OnCompanyCaptured, when set, is called after Confirm or SubmitForm has
+	// saved a capture with a company (not when it answers a repeated request).
+	// db is a clean session that is not tied to the request. It must return
+	// quickly and do its work in the background; a panic in it is recovered, so
+	// the capture always succeeds. Set it before serving requests.
+	OnCompanyCaptured func(ctx context.Context, db *gorm.DB, actor profiles.Actor, companyID uuid.UUID)
+}
+
+// companyCaptured calls the OnCompanyCaptured hook for a newly saved capture.
+// Call it only after the transaction has committed.
+func (s *Service) companyCaptured(db *gorm.DB, actor profiles.Actor, res *ConfirmResult) {
+	if s.OnCompanyCaptured == nil || res == nil || res.AlreadyConfirmed || res.CompanyID == nil {
+		return
+	}
+	companyID := *res.CompanyID
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("captures: company captured hook panicked", "capture_id", res.CaptureID, "company_id", companyID)
+		}
+	}()
+	ctx := context.Background()
+	s.OnCompanyCaptured(ctx, db.Session(&gorm.Session{NewDB: true, Context: ctx}), actor, companyID)
 }
 
 // AIAvailable reports whether a model is configured to read captures.

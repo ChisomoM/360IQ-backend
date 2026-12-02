@@ -106,6 +106,7 @@ func (s *Service) Confirm(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Dr
 	if err != nil {
 		return nil, err
 	}
+	s.companyCaptured(db, actor, res)
 	if res != nil && !res.AlreadyConfirmed {
 		// the recording has served its purpose
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -736,7 +737,6 @@ func (e *engine) timeline() error {
 // signals records each confirmed fact once, with everything ValueIQ needs.
 func (e *engine) signals() error {
 	now := time.Now().UTC()
-	captureID := e.c.ID
 	for _, it := range e.items {
 		if it.Skip || !it.Confirmed {
 			continue
@@ -848,5 +848,6 @@ func (s *Service) SubmitForm(db *gorm.DB, actor profiles.Actor, in FormInput) (*
 	if err != nil {
 		return nil, err
 	}
+	s.companyCaptured(db, actor, res)
 	return res, nil
 }

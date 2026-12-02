@@ -48,10 +48,14 @@ const (
 const rDefaultTurnTokens int64 = 8000
 
 // rSocialDomains are always blocked for web tools when a definition uses a
-// block list (the API takes an allow list or a block list, never both).
+// block list (the API takes an allow list or a block list, never both). With
+// WebAccess.SocialSearch they are blocked for web_fetch only. Keep it in step
+// with tools.SocialDomains.
 var rSocialDomains = []string{
-	"facebook.com", "instagram.com", "twitter.com", "x.com", "tiktok.com",
-	"linkedin.com", "reddit.com", "snapchat.com", "pinterest.com", "threads.net",
+	"facebook.com", "fb.com", "instagram.com", "threads.net", "twitter.com", "x.com",
+	"tiktok.com", "linkedin.com", "reddit.com", "snapchat.com", "pinterest.com",
+	"youtube.com", "tumblr.com", "bsky.app", "mastodon.social", "vk.com", "weibo.com",
+	"whatsapp.com", "telegram.org", "t.me",
 }
 
 // rExit ends Execute early. ret is what Execute returns.
@@ -688,6 +692,8 @@ func (r *rRun) turnRequest() llm.TurnRequest {
 		MaxTokens:   maxTokens,
 		Effort:      r.def.Effort,
 		CacheSystem: true,
+		// each turn resends the whole conversation, so cache it
+		CacheMessages: true,
 	}
 	if r.def.System != "" {
 		req.System = []anthropic.BetaTextBlockParam{{Text: r.def.System}}
@@ -697,9 +703,13 @@ func (r *rRun) turnRequest() llm.TurnRequest {
 			MaxSearches: rRemainingSearches(r.budget, r.spent),
 			MaxFetches:  rRemainingFetches(r.budget, r.spent),
 		}
-		if len(w.AllowedDomains) > 0 {
+		switch {
+		case len(w.AllowedDomains) > 0:
 			s.AllowedDomains = append([]string(nil), w.AllowedDomains...)
-		} else {
+		case w.SocialSearch:
+			s.BlockedDomains = append([]string(nil), w.BlockedDomains...)
+			s.FetchBlockedDomains = rMergeDomains(w.BlockedDomains, rSocialDomains)
+		default:
 			s.BlockedDomains = rMergeDomains(w.BlockedDomains, rSocialDomains)
 		}
 		req.Server = s

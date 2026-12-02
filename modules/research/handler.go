@@ -16,8 +16,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// Handler serves /research. Route middleware checks profiles.view or
-// profiles.manage; the service checks everything else.
+// Handler serves /research. Route middleware checks profiles.view,
+// profiles.manage or system.settings; the service checks everything else.
 type Handler struct{ svc *Service }
 
 // NewHandler returns the research HTTP handler.
@@ -54,7 +54,7 @@ func fail(c echo.Context, err error) error {
 	case errors.Is(err, ErrSpendCap):
 		return c.JSON(http.StatusConflict, response.Error("This company has reached its research spending limit for the last 30 days."))
 	case errors.Is(err, ErrFinished):
-		return c.JSON(http.StatusConflict, response.Error("This research run has already finished."))
+		return c.JSON(http.StatusConflict, response.Error("This research has already finished."))
 	case errors.Is(err, ErrUnavailable):
 		return c.JSON(http.StatusServiceUnavailable, response.Error("Research is not available right now."))
 	case errors.Is(err, ErrInvalid):
@@ -79,7 +79,7 @@ func (h *Handler) Overview(c echo.Context) error {
 	if !ok {
 		return fail(c, ErrNotFound)
 	}
-	out, err := h.svc.Overview(db, actor, id)
+	out, err := h.svc.Overview(c.Request().Context(), db, actor, id)
 	if err != nil {
 		return fail(c, err)
 	}
@@ -91,7 +91,15 @@ type startBody struct {
 	Focus  string `json:"focus"`
 }
 
-// Start handles POST /research/companies/:id/runs with {reason, focus}.
+// readBody decodes a small JSON body; an empty body is allowed.
+func readBody(c echo.Context, v any) bool {
+	dec := json.NewDecoder(io.LimitReader(c.Request().Body, 16<<10))
+	err := dec.Decode(v)
+	return err == nil || errors.Is(err, io.EOF)
+}
+
+// Start handles POST /research/companies/:id/runs with {reason, focus}. It
+// returns the new report.
 func (h *Handler) Start(c echo.Context) error {
 	actor, db, ok := actorFrom(c)
 	if !ok {
@@ -102,19 +110,88 @@ func (h *Handler) Start(c echo.Context) error {
 		return fail(c, ErrNotFound)
 	}
 	var body startBody
-	dec := json.NewDecoder(io.LimitReader(c.Request().Body, 16<<10))
-	if err := dec.Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+	if !readBody(c, &body) {
 		return c.JSON(http.StatusBadRequest, response.Error("The request body is not valid JSON."))
 	}
-	run, err := h.svc.StartRun(c.Request().Context(), db, actor, id, StartInput{Reason: body.Reason, Focus: body.Focus, Trigger: TriggerManual})
+	rep, err := h.svc.StartReport(c.Request().Context(), db, actor, id, StartInput{Reason: body.Reason, Focus: body.Focus, Trigger: TriggerManual})
 	if err != nil {
 		return fail(c, err)
 	}
-	view, err := h.svc.RunView(db, actor, run)
+	view, err := h.svc.ReportView(db, actor, rep)
 	if err != nil {
 		return fail(c, err)
 	}
 	return c.JSON(http.StatusOK, response.Success(view))
+}
+
+// GetReport handles GET /research/reports/:id.
+func (h *Handler) GetReport(c echo.Context) error {
+	actor, db, ok := actorFrom(c)
+	if !ok {
+		return unauthorized(c)
+	}
+	id, ok := idParam(c)
+	if !ok {
+		return fail(c, ErrNotFound)
+	}
+	view, err := h.svc.GetReport(c.Request().Context(), db, actor, id)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(view))
+}
+
+// CancelReport handles POST /research/reports/:id/cancel.
+func (h *Handler) CancelReport(c echo.Context) error {
+	actor, db, ok := actorFrom(c)
+	if !ok {
+		return unauthorized(c)
+	}
+	id, ok := idParam(c)
+	if !ok {
+		return fail(c, ErrNotFound)
+	}
+	rep, err := h.svc.CancelReport(c.Request().Context(), db, actor, id)
+	if err != nil {
+		return fail(c, err)
+	}
+	view, err := h.svc.ReportView(db, actor, rep)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(view))
+}
+
+// GetSettings handles GET /research/settings.
+func (h *Handler) GetSettings(c echo.Context) error {
+	actor, db, ok := actorFrom(c)
+	if !ok {
+		return unauthorized(c)
+	}
+	out, err := h.svc.GetSettings(db, actor)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(out))
+}
+
+// SaveSettings handles PUT /research/settings with {about}.
+func (h *Handler) SaveSettings(c echo.Context) error {
+	actor, db, ok := actorFrom(c)
+	if !ok {
+		return unauthorized(c)
+	}
+	var body struct {
+		About string `json:"about"`
+	}
+	if !readBody(c, &body) {
+		return c.JSON(http.StatusBadRequest, response.Error("The request body is not valid JSON."))
+	}
+	out, err := h.svc.SaveSettings(db, actor, body.About)
+	if err != nil {
+		return fail(c, err)
+	}
+	return c.JSON(http.StatusOK, response.Success(out))
 }
 
 // GetRun handles GET /research/runs/:id.
@@ -132,25 +209,4 @@ func (h *Handler) GetRun(c echo.Context) error {
 		return fail(c, err)
 	}
 	return c.JSON(http.StatusOK, response.Success(map[string]any{"run": run, "steps": steps}))
-}
-
-// Cancel handles POST /research/runs/:id/cancel.
-func (h *Handler) Cancel(c echo.Context) error {
-	actor, db, ok := actorFrom(c)
-	if !ok {
-		return unauthorized(c)
-	}
-	id, ok := idParam(c)
-	if !ok {
-		return fail(c, ErrNotFound)
-	}
-	run, err := h.svc.CancelRun(c.Request().Context(), db, actor, id)
-	if err != nil {
-		return fail(c, err)
-	}
-	view, err := h.svc.RunView(db, actor, run)
-	if err != nil {
-		return fail(c, err)
-	}
-	return c.JSON(http.StatusOK, response.Success(view))
 }

@@ -27,7 +27,7 @@ import (
 // is written to. Content is decoded strictly: an edit that adds a key (such
 // as a record id) is rejected.
 func Hooks() []proposals.ApprovalHook {
-	return []proposals.ApprovalHook{fieldHook{}, fieldHook{note: true}, personHook{}, signalHook{}, pepHook{}}
+	return []proposals.ApprovalHook{fieldHook{}, fieldHook{note: true}, personHook{}, signalHook{}, pepHook{}, contactHook{}}
 }
 
 // Content limits.

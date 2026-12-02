@@ -99,6 +99,10 @@ type ServerTools struct {
 	MaxFetches     int64
 	AllowedDomains []string // either Allowed or Blocked, never both
 	BlockedDomains []string
+	// FetchBlockedDomains, when set, is the block list of web_fetch instead of
+	// BlockedDomains, so a site may show up in search results without ever being
+	// fetched.
+	FetchBlockedDomains []string
 }
 
 // TurnRequest is one model turn.
@@ -125,6 +129,9 @@ type TurnRequest struct {
 
 	// CacheSystem places a cache breakpoint after the system prompt and tools.
 	CacheSystem bool
+	// CacheMessages caches the conversation so far (automatic caching). Set it
+	// for multi-turn loops.
+	CacheMessages bool
 }
 
 // TurnResponse is the model's reply to one turn.

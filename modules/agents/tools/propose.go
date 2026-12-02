@@ -167,14 +167,7 @@ func NewProposeTool(spec ProposeSpec, creator ProposalCreator) (agents.Tool, err
 		fp = FingerprintContent
 	}
 
-	evidence := object(map[string]any{
-		"kind":        enum("Where the evidence comes from.", kinds...),
-		"url":         str("WEB: the page URL exactly as returned by web_search or web_fetch in this run. Otherwise empty string."),
-		"document_id": str("DOCUMENT: the document id. Otherwise empty string."),
-		"page":        integer("DOCUMENT: the page number the quote is on. Otherwise 0."),
-		"field":       str("PROFILE: the profile field name. Otherwise empty string."),
-		"quote":       str("The exact words from the source that support the claim, copied without changes. Empty string only when there is no text to quote."),
-	})
+	evidence := EvidenceSchema(kinds...)
 	props := map[string]any{
 		"summary":           str("One line saying what is claimed, for the reviewer."),
 		"content":           spec.ContentSchema,
@@ -202,22 +195,13 @@ func NewProposeTool(spec ProposeSpec, creator ProposalCreator) (agents.Tool, err
 	}, nil
 }
 
-type evidenceIn struct {
-	Kind       string `json:"kind"`
-	URL        string `json:"url"`
-	DocumentID string `json:"document_id"`
-	Page       int    `json:"page"`
-	Field      string `json:"field"`
-	Quote      string `json:"quote"`
-}
-
 type proposeIn struct {
 	SubjectID        string          `json:"subject_id"`
 	Summary          string          `json:"summary"`
 	Content          json.RawMessage `json:"content"`
 	Confidence       *float64        `json:"confidence"` // a pointer so a missing value is not read as 0
 	ConfidenceReason string          `json:"confidence_reason"`
-	Evidence         []evidenceIn    `json:"evidence"`
+	Evidence         []EvidenceInput `json:"evidence"`
 }
 
 type proposeOut struct {
@@ -254,7 +238,7 @@ func (t *proposeTool) Call(ctx context.Context, tc agents.ToolContext, input jso
 	if len(in.Evidence) > proposals.MaxEvidence {
 		return userError(t.name, fmt.Sprintf("At most %d pieces of evidence are allowed.", proposals.MaxEvidence), "too much evidence"), nil
 	}
-	evidence, msg, err := t.evidence(db, tc, in.Evidence)
+	evidence, msg, err := CheckEvidence(db, tc, t.kinds, in.Evidence)
 	if err != nil {
 		return agents.ToolResult{}, err
 	}
@@ -349,18 +333,44 @@ func (t *proposeTool) subject(ctx context.Context, tc agents.ToolContext, run mo
 	return kind, &id, nil
 }
 
-// evidence turns the model's evidence into checked proposals.Evidence. Web
+// EvidenceInput is one piece of evidence as a tool receives it (the shape of
+// EvidenceSchema).
+type EvidenceInput struct {
+	Kind       string `json:"kind"`
+	URL        string `json:"url"`
+	DocumentID string `json:"document_id"`
+	Page       int    `json:"page"`
+	Field      string `json:"field"`
+	Quote      string `json:"quote"`
+}
+
+// EvidenceSchema is the schema of one piece of evidence that allows the given
+// kinds (WEB, DOCUMENT, PROFILE). Tools that cite sources use it so every
+// tool asks for evidence the same way.
+func EvidenceSchema(kinds ...string) map[string]any {
+	return object(map[string]any{
+		"kind":        enum("Where the evidence comes from.", kinds...),
+		"url":         str("WEB: the page URL exactly as returned by web_search or web_fetch in this run. Otherwise empty string."),
+		"document_id": str("DOCUMENT: the document id. Otherwise empty string."),
+		"page":        integer("DOCUMENT: the page number the quote is on. Otherwise 0."),
+		"field":       str("PROFILE: the profile field name. Otherwise empty string."),
+		"quote":       str("The exact words from the source that support the claim, copied without changes. Empty string only when there is no text to quote."),
+	})
+}
+
+// CheckEvidence turns a tool's evidence into checked proposals.Evidence. Web
 // evidence must name a page a web tool returned in this run (its step is
 // attached so the quote can be checked against the stored page). Document
-// evidence must name a document the starting user may open. msg is a problem
-// to report to the model.
-func (t *proposeTool) evidence(db *gorm.DB, tc agents.ToolContext, items []evidenceIn) ([]proposals.Evidence, string, error) {
+// evidence must name a document the starting user may open. Only the given
+// kinds are allowed. msg is a problem to report to the model; err is a
+// database failure.
+func CheckEvidence(db *gorm.DB, tc agents.ToolContext, kinds []string, items []EvidenceInput) ([]proposals.Evidence, string, error) {
 	var web map[string]proposals.Evidence
 	docs := map[uuid.UUID]*models.Document{}
 	out := make([]proposals.Evidence, 0, len(items))
 	for i, it := range items {
 		n := i + 1
-		if !slices.Contains(t.kinds, it.Kind) {
+		if !slices.Contains(kinds, it.Kind) {
 			return nil, fmt.Sprintf("Evidence %d: kind %q is not allowed here.", n, it.Kind), nil
 		}
 		quote := strings.TrimSpace(it.Quote)

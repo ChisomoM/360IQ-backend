@@ -28,6 +28,25 @@ func WebAccess(extraBlocked ...string) *agents.WebAccess {
 	return &agents.WebAccess{BlockedDomains: mergeDomains(SocialDomains, extraBlocked)}
 }
 
+// SocialSearchAccess lets web_search return social media results (titles and
+// links), while web_fetch still never reads a social media page.
+func SocialSearchAccess() *agents.WebAccess {
+	return &agents.WebAccess{SocialSearch: true}
+}
+
+// LinkedInSearchAccess is WebAccess, except that web_search may return LinkedIn
+// results, so a published profile address can be found. web_fetch still never
+// reads LinkedIn or any other social media page.
+func LinkedInSearchAccess() *agents.WebAccess {
+	var blocked []string
+	for _, d := range SocialDomains {
+		if d != "linkedin.com" {
+			blocked = append(blocked, d)
+		}
+	}
+	return &agents.WebAccess{SocialSearch: true, BlockedDomains: blocked}
+}
+
 // WebAccessOnly returns settings that limit the web tools to the given
 // domains. The API takes an allow list or a block list, never both, so social
 // domains (and their subdomains) are removed from the allow list here.
