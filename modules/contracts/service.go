@@ -323,6 +323,10 @@ func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Upd
 					return err
 				}
 				upd["deal_id"] = ref // the typed id follows the picked deal
+			} else if c.DealID != "" {
+				// a typed id left in place would match the deal again and be
+				// relinked on the next start, so unlinking clears it too
+				upd["deal_id"], changed = "", append(changed, "deal_id")
 			}
 		}
 		if len(upd) > 0 {

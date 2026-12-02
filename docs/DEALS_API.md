@@ -520,7 +520,8 @@ board, the list or the detail), the screen shows "Add contract". It opens the
 existing ContractIQ create screen with the company and the deal already chosen;
 the user picks one of the company's documents or uploads a file. ContractIQ's
 create endpoint takes an optional `deal_ref`, and its edit endpoint takes
-`deal_ref` (`""` unlinks), both checked: the caller must be able to see the deal,
+`deal_ref` (`""` unlinks, and also clears the typed `deal_id` so the start-up
+matching does not link it again), both checked: the caller must be able to see the deal,
 and the deal must be with the contract's company. When a deal is picked, the
 contract's typed `deal_id` becomes the deal's reference. The typed `deal_id` stays
 readable on contract screens but is no longer offered for input: the deal picker

@@ -611,6 +611,15 @@ func TestContractsLinkToRealDeals(t *testing.T) {
 	if _, err := svc.Update(e.db, e.admin.Actor, typed.ID, contracts.UpdateInput{DealRefSet: true}); err != nil {
 		t.Fatal(err)
 	}
+	// an unlinked contract stays unlinked after the next start
+	if err := deals.LinkTypedContracts(e.db); err != nil {
+		t.Fatal(err)
+	}
+	var after models.Contract
+	e.db.First(&after, "id = ?", typed.ID)
+	if after.DealRef != nil || after.DealID != "" {
+		t.Errorf("unlinking clears the typed id so it is not linked again: %v %q", after.DealRef, after.DealID)
+	}
 	if _, err := svc.Update(e.db, e.admin.Actor, typed.ID, contracts.UpdateInput{DealRefSet: true, DealRef: &d.ID}); err != nil {
 		t.Fatal(err)
 	}
