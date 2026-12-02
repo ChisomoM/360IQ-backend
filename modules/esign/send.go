@@ -124,45 +124,10 @@ func normalize(db *gorm.DB, a Sender, in *EnvelopeInput, keys Keys) (env models.
 	if len([]rune(in.Message)) > maxMessage {
 		return env, nil, nil, invalid("the message is longer than %d characters", maxMessage)
 	}
-	order := strings.ToUpper(strings.TrimSpace(in.SigningOrder))
-	if order == "" {
-		order = OrderParallel
+	st, err := normalizeSettings(in)
+	if err != nil {
+		return env, nil, nil, err
 	}
-	if order != OrderParallel && order != OrderSequential {
-		return env, nil, nil, invalid("choose parallel or sequential signing")
-	}
-	verify := strings.ToUpper(strings.TrimSpace(in.VerifyMethod))
-	if verify == "" {
-		verify = VerifyEmailCode
-	}
-	if verify != VerifyEmailCode && verify != VerifyLink && verify != VerifyAccessCode {
-		return env, nil, nil, invalid("choose how signers are verified")
-	}
-	expiry := in.ExpiryDays
-	if expiry == 0 {
-		expiry = 14
-	}
-	if expiry < 1 || expiry > 120 {
-		return env, nil, nil, invalid("the expiry must be between 1 and 120 days")
-	}
-	warn := 2
-	if in.WarnDays != nil {
-		warn = *in.WarnDays
-	}
-	if warn < 0 || warn >= expiry {
-		warn = 0
-		if expiry > 1 {
-			warn = 1
-		}
-	}
-	remind := 3
-	if in.RemindEvery != nil {
-		remind = *in.RemindEvery
-	}
-	if remind < 0 || remind > 30 {
-		return env, nil, nil, invalid("automatic reminders must be every 1 to 30 days, or off")
-	}
-
 	if len(in.Recipients) == 0 {
 		return env, nil, nil, invalid("add at least one person")
 	}
@@ -172,18 +137,87 @@ func normalize(db *gorm.DB, a Sender, in *EnvelopeInput, keys Keys) (env models.
 	if len(in.Fields) > maxFields {
 		return env, nil, nil, invalid("at most %d fields", maxFields)
 	}
+	envID := uuid.New()
+	recs, byKey, err := normalizeRecipients(db, a, in.Recipients, st, envID, keys)
+	if err != nil {
+		return env, nil, nil, err
+	}
+	if fields, err = normalizeFields(in.Fields, recs, byKey, a.TenantID, envID); err != nil {
+		return env, nil, nil, err
+	}
+	env = models.ESignEnvelope{
+		TenantBaseModel: models.TenantBaseModel{BaseModel: models.BaseModel{ID: envID}, TenantID: a.TenantID},
+		DocumentID:      in.DocumentID, ContractID: in.ContractID, SenderID: a.UserID, SenderName: senderName(a),
+		Title: in.Title, Message: in.Message, Status: StatusDraft, SigningOrder: st.order, VerifyMethod: st.verify,
+		ExpiryDays: st.expiry, WarnDays: st.warn, RemindEvery: st.remind,
+	}
+	return env, recs, fields, nil
+}
 
+// envelopeSettings are the checked signing order, verification and timing.
+type envelopeSettings struct {
+	order, verify        string
+	expiry, warn, remind int
+}
+
+// normalizeSettings applies the defaults and checks the ranges. A warning that
+// does not fit before the expiry is moved earlier, not refused.
+func normalizeSettings(in *EnvelopeInput) (st envelopeSettings, err error) {
+	st.order = strings.ToUpper(strings.TrimSpace(in.SigningOrder))
+	if st.order == "" {
+		st.order = OrderParallel
+	}
+	if st.order != OrderParallel && st.order != OrderSequential {
+		return st, invalid("choose parallel or sequential signing")
+	}
+	st.verify = strings.ToUpper(strings.TrimSpace(in.VerifyMethod))
+	if st.verify == "" {
+		st.verify = VerifyEmailCode
+	}
+	if st.verify != VerifyEmailCode && st.verify != VerifyLink && st.verify != VerifyAccessCode {
+		return st, invalid("choose how signers are verified")
+	}
+	st.expiry = in.ExpiryDays
+	if st.expiry == 0 {
+		st.expiry = 14
+	}
+	if st.expiry < 1 || st.expiry > 120 {
+		return st, invalid("the expiry must be between 1 and 120 days")
+	}
+	st.warn = 2
+	if in.WarnDays != nil {
+		st.warn = *in.WarnDays
+	}
+	if st.warn < 0 || st.warn >= st.expiry {
+		st.warn = 0
+		if st.expiry > 1 {
+			st.warn = 1
+		}
+	}
+	st.remind = 3
+	if in.RemindEvery != nil {
+		st.remind = *in.RemindEvery
+	}
+	if st.remind < 0 || st.remind > 30 {
+		return st, invalid("automatic reminders must be every 1 to 30 days, or off")
+	}
+	return st, nil
+}
+
+// normalizeRecipients checks each person and returns their rows, and the index
+// of each request key so fields can be matched to people.
+func normalizeRecipients(db *gorm.DB, a Sender, in []RecipientInput, st envelopeSettings, envID uuid.UUID, keys Keys) ([]models.ESignRecipient, map[string]int, error) {
+	var recs []models.ESignRecipient
 	byKey := map[string]int{}
 	seen := map[string]bool{}
-	envID := uuid.New()
 	acting := 0
-	for i, r := range in.Recipients {
+	for i, r := range in {
 		key := strings.TrimSpace(r.Key)
 		if key == "" {
-			return env, nil, nil, invalid("each person needs a key")
+			return nil, nil, invalid("each person needs a key")
 		}
 		if _, dup := byKey[key]; dup {
-			return env, nil, nil, invalid("two people have the same key")
+			return nil, nil, invalid("two people have the same key")
 		}
 		byKey[key] = i
 		role := strings.ToUpper(strings.TrimSpace(r.Role))
@@ -191,55 +225,32 @@ func normalize(db *gorm.DB, a Sender, in *EnvelopeInput, keys Keys) (env models.
 			role = RoleSigner
 		}
 		if !validRoles[role] {
-			return env, nil, nil, invalid("unknown role %q", clip(r.Role, 20))
+			return nil, nil, invalid("unknown role %q", clip(r.Role, 20))
 		}
-		name := squash(r.Name)
-		email := r.Email
-		// a person picked from ProfileIQ or the users list: take the address from the record
-		if r.ContactID != nil {
-			var c models.Contact
-			if err := clean(db).Where("tenant_id = ? AND id = ? AND merged_into_id IS NULL", a.TenantID, *r.ContactID).First(&c).Error; err != nil {
-				return env, nil, nil, invalid("a person was not found among your contacts")
-			}
-			if strings.TrimSpace(email) == "" || strings.Contains(email, "***") {
-				email = c.Email
-			}
-			if name == "" {
-				name = squash(c.FirstName + " " + c.LastName)
-			}
-		}
-		if r.UserID != nil {
-			var u models.User
-			if err := clean(db).Where("tenant_id = ? AND id = ?", a.TenantID, *r.UserID).First(&u).Error; err != nil {
-				return env, nil, nil, invalid("a person was not found among your users")
-			}
-			if strings.TrimSpace(email) == "" {
-				email = u.Email
-			}
-			if name == "" {
-				name = squash(u.FirstName + " " + u.LastName)
-			}
+		name, email, err := resolveIdentity(db, a.TenantID, r)
+		if err != nil {
+			return nil, nil, err
 		}
 		if name == "" {
-			return env, nil, nil, invalid("each person needs a name")
+			return nil, nil, invalid("each person needs a name")
 		}
 		if len([]rune(name)) > 120 {
-			return env, nil, nil, invalid("a name is longer than 120 characters")
+			return nil, nil, invalid("a name is longer than 120 characters")
 		}
 		email, err = CleanEmail(email)
 		if err != nil {
-			return env, nil, nil, err
+			return nil, nil, err
 		}
 		if seen[role+"|"+email] {
-			return env, nil, nil, invalid("%s is added twice with the same role", email)
+			return nil, nil, invalid("%s is added twice with the same role", email)
 		}
 		seen[role+"|"+email] = true
 		ord := r.Order
-		if order == OrderParallel || ord < 1 {
+		if st.order == OrderParallel || ord < 1 {
 			ord = 1
 		}
 		if ord > maxRecipients {
-			return env, nil, nil, invalid("the signing order must be between 1 and %d", maxRecipients)
+			return nil, nil, invalid("the signing order must be between 1 and %d", maxRecipients)
 		}
 		rec := models.ESignRecipient{
 			TenantBaseModel: models.TenantBaseModel{BaseModel: models.BaseModel{ID: uuid.New()}, TenantID: a.TenantID},
@@ -249,63 +260,98 @@ func normalize(db *gorm.DB, a Sender, in *EnvelopeInput, keys Keys) (env models.
 		if acts(role) {
 			acting++
 		}
-		if verify == VerifyAccessCode && role != RoleCC {
+		if st.verify == VerifyAccessCode && role != RoleCC {
 			code := normalizeCode(r.AccessCode)
 			if len(code) < 4 || len(code) > 32 {
-				return env, nil, nil, invalid("set an access code of 4 to 32 characters for %s", name)
+				return nil, nil, invalid("set an access code of 4 to 32 characters for %s", name)
 			}
 			rec.AccessCodeHash = keys.CodeHash(rec.ID, code)
 		}
 		recs = append(recs, rec)
 	}
 	if acting == 0 {
-		return env, nil, nil, invalid("add at least one signer or approver")
+		return nil, nil, invalid("add at least one signer or approver")
 	}
+	return recs, byKey, nil
+}
 
-	for _, f := range in.Fields {
+// resolveIdentity returns a person's name and address. A person picked from
+// ProfileIQ or the users list takes them from the record unless typed in.
+func resolveIdentity(db *gorm.DB, tenantID string, r RecipientInput) (name, email string, err error) {
+	name, email = squash(r.Name), r.Email
+	// a person picked from ProfileIQ or the users list: take the address from the record
+	if r.ContactID != nil {
+		var c models.Contact
+		if err := clean(db).Where("tenant_id = ? AND id = ? AND merged_into_id IS NULL", tenantID, *r.ContactID).First(&c).Error; err != nil {
+			return "", "", invalid("a person was not found among your contacts")
+		}
+		if strings.TrimSpace(email) == "" || strings.Contains(email, "***") {
+			email = c.Email
+		}
+		if name == "" {
+			name = squash(c.FirstName + " " + c.LastName)
+		}
+	}
+	if r.UserID != nil {
+		var u models.User
+		if err := clean(db).Where("tenant_id = ? AND id = ?", tenantID, *r.UserID).First(&u).Error; err != nil {
+			return "", "", invalid("a person was not found among your users")
+		}
+		if strings.TrimSpace(email) == "" {
+			email = u.Email
+		}
+		if name == "" {
+			name = squash(u.FirstName + " " + u.LastName)
+		}
+	}
+	return name, email, nil
+}
+
+// normalizeFields checks each field and ties it to its signer.
+func normalizeFields(in []FieldInput, recs []models.ESignRecipient, byKey map[string]int, tenantID string, envID uuid.UUID) ([]models.ESignField, error) {
+	var fields []models.ESignField
+	for _, f := range in {
 		i, ok := byKey[strings.TrimSpace(f.RecipientKey)]
 		if !ok {
-			return env, nil, nil, invalid("a field belongs to nobody on the list")
+			return nil, invalid("a field belongs to nobody on the list")
 		}
 		rec := recs[i]
 		if rec.Role != RoleSigner {
-			return env, nil, nil, invalid("only signers fill fields; %s is %s", rec.Name, strings.ToLower(rec.Role))
+			return nil, invalid("only signers fill fields; %s is %s", rec.Name, strings.ToLower(rec.Role))
 		}
 		t := strings.ToUpper(strings.TrimSpace(f.Type))
 		if !validFields[t] {
-			return env, nil, nil, invalid("unknown field type %q", clip(f.Type, 20))
+			return nil, invalid("unknown field type %q", clip(f.Type, 20))
 		}
 		if f.Page < 1 || f.Page > 5000 {
-			return env, nil, nil, invalid("a field is on a page that does not exist")
+			return nil, invalid("a field is on a page that does not exist")
 		}
 		if f.W < 0.01 || f.H < 0.005 || f.X < 0 || f.Y < 0 || f.X+f.W > 1.0001 || f.Y+f.H > 1.0001 {
-			return env, nil, nil, invalid("a field is outside the page")
+			return nil, invalid("a field is outside the page")
 		}
 		req := true
 		if f.Required != nil && t != FieldSignature {
 			req = *f.Required // a signature field is always required
 		}
 		fields = append(fields, models.ESignField{
-			TenantBaseModel: models.TenantBaseModel{TenantID: a.TenantID},
+			TenantBaseModel: models.TenantBaseModel{TenantID: tenantID},
 			EnvelopeID:      envID, RecipientID: rec.ID, Type: t, Page: f.Page, X: f.X, Y: f.Y, W: f.W, H: f.H,
 			Required: req, Label: clip(squash(f.Label), 60),
 		})
 	}
 
-	senderName := ""
-	if a.User != nil {
-		senderName = squash(a.User.FirstName + " " + a.User.LastName)
-		if senderName == "" {
-			senderName = a.User.Email
-		}
+	return fields, nil
+}
+
+// senderName is the name shown to recipients: the sender's name, or their email.
+func senderName(a Sender) string {
+	if a.User == nil {
+		return ""
 	}
-	env = models.ESignEnvelope{
-		TenantBaseModel: models.TenantBaseModel{BaseModel: models.BaseModel{ID: envID}, TenantID: a.TenantID},
-		DocumentID:      in.DocumentID, ContractID: in.ContractID, SenderID: a.UserID, SenderName: senderName,
-		Title: in.Title, Message: in.Message, Status: StatusDraft, SigningOrder: order, VerifyMethod: verify,
-		ExpiryDays: expiry, WarnDays: warn, RemindEvery: remind,
+	if n := squash(a.User.FirstName + " " + a.User.LastName); n != "" {
+		return n
 	}
-	return env, recs, fields, nil
+	return a.User.Email
 }
 
 // checkReady applies the rules that hold at send time.
