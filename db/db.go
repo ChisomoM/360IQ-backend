@@ -140,6 +140,9 @@ func connectDB(dsn string, cfg *config.Config, logger *zap.SugaredLogger) (*gorm
 	if err != nil {
 		return nil, err
 	}
+	if err := RegisterTenantCallbacks(db); err != nil {
+		return nil, err
+	}
 
 	sqlDB, err := db.DB()
 	if err != nil {
