@@ -21,6 +21,10 @@ const (
 type StaffApplication struct {
 	BaseModel
 
+	// TenantID is the organisation applied to. It is set by the server and is
+	// not part of the API body (json:"-").
+	TenantID string `json:"-" gorm:"index"`
+
 	// Applicant identity
 	FirstName     string     `json:"first_name" gorm:"not null"`
 	LastName      string     `json:"last_name" gorm:"not null"`
