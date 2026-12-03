@@ -925,3 +925,28 @@ func (t teeMailer) Send(m esign.Mail) error {
 }
 
 func nilConfig() *config.Config { return &config.Config{} }
+
+// Review point 5: a signer agrees to the exact consent and privacy text they
+// were shown. A page opened before the text changed cannot sign with it, and
+// nothing is recorded until they sign with the current versions.
+func TestOutdatedConsentIsRefused(t *testing.T) {
+	e := newEnv(t)
+	doc := e.doc("agreement.pdf", pdfBytes(t, 2, "Agreement"))
+	env := e.send(e.input(doc, esign.OrderParallel, esign.VerifyEmailCode,
+		person{"a", "Ann Banda", "ann@client.example", esign.RoleSigner, 1}))
+	tok, sess := e.signIn("ann@client.example")
+	for _, in := range []esign.SignInput{
+		{Consent: true, ConsentVersion: "consent-2020-01-01", PrivacyVersion: esign.PrivacyVersion, SignatureMethod: "DRAW", Signature: sigPNG(t)},
+		{Consent: true, ConsentVersion: esign.ConsentVersion, PrivacyVersion: "privacy-2020-01-01", SignatureMethod: "DRAW", Signature: sigPNG(t)},
+	} {
+		if _, err := e.svc.Sign(e.db, tok, sess, in, cl); err == nil {
+			t.Fatalf("signed with outdated terms %s / %s", in.ConsentVersion, in.PrivacyVersion)
+		}
+	}
+	if r := recipient(e.detail(env.ID), "ann@client.example"); r.Status == esign.RSigned {
+		t.Fatal("refused signatures must not count")
+	}
+	if st := e.sign(tok, sess); st == "" {
+		t.Fatal("the current terms still sign")
+	}
+}
