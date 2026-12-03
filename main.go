@@ -133,8 +133,6 @@ func main() {
 	userHandler := handlers.NewUserHandler(userService, pdfService)
 
 	documentHandler := handlers.NewDocumentHandler(documentService, uploadService)
-	deptService := services.NewDepartmentService()
-	deptHandler := handlers.NewDepartmentHandler(deptService)
 
 	roleService := services.NewRoleService()
 	roleHandler := handlers.NewRoleHandler(roleService)
@@ -279,9 +277,6 @@ func main() {
 	workflowModuleHandler := workflows.NewHandler(wfHandler)
 	signatureModuleHandler := signatures.NewHandler(signatureHandler, userSignatureHandler)
 
-	hrService := services.NewHRService()
-	hrHandler := handlers.NewHRHandler(hrService)
-
 	// RBAC Redesign Services and Handlers
 	rbacService := services.NewRBACService()
 	permissionService := services.NewPermissionService()
@@ -310,8 +305,8 @@ func main() {
 	// Modules with extracted logic use new independent services.
 	auditModuleHandler := audit.NewHandler(audit.NewService())
 	dashboardModuleHandler := dashboard.NewHandler(dashboard.NewService(dashboardService))
-	departmentModuleHandler := departments.NewHandler(deptHandler)
-	hrModuleHandler := hr.NewHandler(hrHandler)
+	departmentModuleHandler := departments.NewHandler()
+	hrModuleHandler := hr.NewHandler()
 	tenantModuleHandler := tenants.NewHandler(tenantHandler)
 	aiModuleHandler := ai.NewHandler(aiHandler)
 	chatModuleHandler := chat.NewHandler(chatHandler)
@@ -358,6 +353,12 @@ func main() {
 	}
 	if err := esign.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run e-signature migrations: %v", err)
+	}
+	if err := departments.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run department migrations: %v", err)
+	}
+	if err := hr.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run HR migrations: %v", err)
 	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
