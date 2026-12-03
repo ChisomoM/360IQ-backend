@@ -1,12 +1,15 @@
+// Package maker_checker is the maker-checker module: rules that say which
+// actions need approval, requests for those actions, and the approvals and
+// rejections on them. Every query names the caller's tenant and every create
+// sets it from the request, never from the body.
 package maker_checker
 
 import (
-	"backend/handlers"
-
 	"github.com/labstack/echo/v4"
 )
 
-// Handler defines the maker_checker module interface
+// Handler serves /admin/maker-checker and /maker-checker. Route middleware
+// checks the maker_checker.* permissions.
 type Handler interface {
 	GetActionCodes(c echo.Context) error
 	CreateRule(c echo.Context) error
@@ -23,7 +26,5 @@ type Handler interface {
 	ExecuteRequest(c echo.Context) error
 }
 
-// NewHandler creates a new maker_checker handler wrapping the legacy handler
-func NewHandler(legacy *handlers.MakerCheckerHandler) Handler {
-	return &handler{legacy: legacy}
-}
+// NewHandler returns the maker-checker HTTP handler.
+func NewHandler() Handler { return &handler{} }

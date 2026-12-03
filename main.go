@@ -282,7 +282,6 @@ func main() {
 	permissionService := services.NewPermissionService()
 	userOverrideService := services.NewUserOverrideService()
 	userDepartmentService := services.NewUserDepartmentService()
-	makerCheckerService := services.NewMakerCheckerService()
 	adminUserService := services.NewAdminUserService(rbacService)
 
 	rbacHandler := handlers.NewRBACHandler(rbacService, permissionService)
@@ -290,7 +289,6 @@ func main() {
 	userOverrideHandler := handlers.NewUserOverrideHandler(userOverrideService, permissionService)
 	userDepartmentHandler := handlers.NewUserDepartmentHandler(userDepartmentService)
 	adminUserHandler := handlers.NewAdminUserHandler(adminUserService, rbacService)
-	makerCheckerHandler := handlers.NewMakerCheckerHandler(makerCheckerService)
 
 	// Google Calendar OAuth and Chat Services
 	googleOAuthService := services.NewGoogleOAuthService(cfg, sugar)
@@ -311,7 +309,7 @@ func main() {
 	aiModuleHandler := ai.NewHandler(aiHandler)
 	chatModuleHandler := chat.NewHandler(chatHandler)
 	calendarModuleHandler := calendar.NewHandler(calendarOAuthHandler)
-	makerCheckerModuleHandler := maker_checker.NewHandler(makerCheckerHandler)
+	makerCheckerModuleHandler := maker_checker.NewHandler()
 	adminUserModuleHandler := admin.NewHandler(adminUserHandler)
 
 	// Prevent unused variable error until handlers are implemented
@@ -359,6 +357,9 @@ func main() {
 	}
 	if err := hr.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run HR migrations: %v", err)
+	}
+	if err := maker_checker.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run maker-checker migrations: %v", err)
 	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
