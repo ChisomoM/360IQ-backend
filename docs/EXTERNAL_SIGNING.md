@@ -82,6 +82,27 @@ What changed in the code after the review, point by point. Code is in `modules/e
 13. **Non-PDF.** The same sentence in the API (`NotPDF`) and in the Send dialog.
 14. **Mobile.** Checked in headless Chrome at 375 × 812 at 3× pixel ratio: no horizontal scroll, the token removed from the address bar, codes only on tap, "Next field" in reading order, fields placed in page percentages (zoom keeps them right), tap areas of about 48 px, drawn signatures captured at device pixel ratio, sign, then download of the signer's copy and of the sealed copy.
 
+## Review verified
+
+Each review point and what proves it. "Browser" means checked by hand on a local stack on 2 Dec 2026 (desktop and 375 px phone width, emailed code and link-only verification, two signing rounds). Tests are in `modules/esign`, unless another folder is named.
+
+| # | Point | Proof |
+|---|---|---|
+| 1 | Pinned version | `TestPinnedVersionAndRestart`. Browser: re-sending a signed document pinned the hash of the signed version. |
+| 2 | Link scanners | `TestParallelSigningCompletesSealsAndVersions` (opening the link changes nothing and sends no code; Viewed only after the code), `TestSequentialOrderViewerAndApprover` (link-only: Viewed only after "Review document"). Browser: the token is removed from the address bar and no code is sent before the tap. |
+| 3 | Completes once | `TestLastTwoSignersAtOnceCompleteOnce`. Browser: completion sealed, saved version 2 and emailed the copies once. |
+| 4 | Roles | `TestDeclineAndRejectStopTheEnvelope`, `TestSequentialOrderViewerAndApprover`; CC gets nothing before completion in `TestParallelSigningCompletesSealsAndVersions`. |
+| 5 | Consent recorded | Versions and hashes in the SIGNED event (`TestParallelSigningCompletesSealsAndVersions`), outdated text refused (`TestOutdatedConsentIsRefused`). Browser: the certificate prints both under "What was agreed". |
+| 6 | Email log leak | `services/TestEmailWithoutSMTPNeverLogsTheBody`, `TestSigningEmailsNeverLogTokenOrCode`. |
+| 7 | One signing system | `handlers/TestOldSignatureRequestEndpointIsRetired` (410), `TestAccessCodeAndAppSession` (in-app signing by session). |
+| 8 | Public verify page | `CheckSeal` in `TestParallelSigningCompletesSealsAndVersions`. Browser: the sealed file's hash shows "Sealed by 360IQ", an unknown hash shows "Not a sealed file". |
+| 9 | Signers from the contract | `TestContractShowsSignedAndConfirmedTerm`. |
+| 10 | Email failures | `TestEmailFailureShowsAndResendWorks`. |
+| 11 | Retention keeps the proof | `TestPurgeKeepsTheChain`. |
+| 12 | Seal key | Refused without a key (`TestSendRules`), rotation keeps old seals valid (`TestSealKeyRotationKeepsOldSealsValid`). |
+| 13 | Non-PDF | `TestSendRules` (`NotPDF`). |
+| 14 | Mobile | Browser at 375 px: large fields, "Next field" in order, drawn signature placed correctly in the sealed PDF. Not yet tried on a physical phone. |
+
 ## Running it
 
 - Set `ESIGN_SEAL_KEY` (and `ESIGN_SEAL_KEY_ID`) before sending. Links are keyed from `JWT_SECRET`: rotating it invalidates open links.
