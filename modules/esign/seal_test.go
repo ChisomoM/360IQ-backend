@@ -80,3 +80,31 @@ func TestCertificateTimesAreInZambiaWithTheOffset(t *testing.T) {
 		t.Errorf("certTime with seconds = %q", got)
 	}
 }
+
+// Review point 12: after the seal key is rotated, documents sealed with the
+// old key still check out (when it is kept in ESIGN_SEAL_OLD_KEYS), a seal
+// never matches under the wrong key id, and an unknown key id fails.
+func TestSealKeyRotationKeepsOldSealsValid(t *testing.T) {
+	old := NewKeys("jwt", "k1", "first-seal-key-0123456789", "")
+	mac, id := old.Seal("env-1", "hash-1")
+	if id != "k1" || mac == "" {
+		t.Fatalf("seal = %q %q", mac, id)
+	}
+	rotated := NewKeys("jwt", "k2", "second-seal-key-0123456789", "k1:first-seal-key-0123456789")
+	if !rotated.SealValid("k1", "env-1", "hash-1", mac) {
+		t.Error("a seal made with the old key still checks out after rotation")
+	}
+	if rotated.SealValid("k2", "env-1", "hash-1", mac) {
+		t.Error("a seal must not match under another key id")
+	}
+	if rotated.SealValid("k1", "env-1", "other-hash", mac) {
+		t.Error("a changed file must not check out")
+	}
+	forgot := NewKeys("jwt", "k2", "second-seal-key-0123456789", "")
+	if forgot.SealValid("k1", "env-1", "hash-1", mac) {
+		t.Error("an unknown key id cannot vouch for a seal")
+	}
+	if NewKeys("jwt", "k1", "too-short", "").CanSeal() {
+		t.Error("a key under 16 characters is not accepted")
+	}
+}
