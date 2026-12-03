@@ -7,7 +7,6 @@ import (
 
 	"github.com/labstack/echo/v4"
 	"go.uber.org/zap"
-	"gorm.io/gorm"
 )
 
 // TenantMiddleware resolves the tenant from the validated JWT claims and attaches
@@ -50,10 +49,9 @@ func TenantMiddleware(logger *zap.SugaredLogger) echo.MiddlewareFunc {
 				return echo.NewHTTPError(404, "Tenant not found")
 			}
 
-			// Attach a WHERE-scoped session so every handler query is automatically
-			// tenant-scoped without any per-query effort.
-			// Session(NewDB:false) preserves the WHERE clause across preloads.
-			scopedDB := db.GetDB().Where("tenant_id = ?", tenantID).Session(&gorm.Session{NewDB: false})
+			// Every handler query is tenant-scoped, and every create through this
+			// handle is stamped with the tenant (a row naming another tenant is refused).
+			scopedDB := db.ScopeToTenant(db.GetDB(), tenantID)
 			c.Set("db", scopedDB)
 
 			return next(c)
