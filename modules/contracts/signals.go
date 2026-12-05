@@ -76,7 +76,8 @@ func (s *Service) syncSignals(tx *gorm.DB, tenantID string, contractID uuid.UUID
 		cid := c.ID
 		row := models.LeadSignal{
 			TenantBaseModel: models.TenantBaseModel{TenantID: tenantID},
-			ContractID:      &cid, ItemID: item, SignalType: SignalType, Field: t.Key, Value: v,
+			OriginKind:      models.SignalOriginContract, OriginID: cid,
+			ContractID: &cid, ItemID: item, SignalType: SignalType, Field: t.Key, Value: v,
 			SourceType: "CONTRACT", SourceTrust: SignalTrust, TrustBasis: trustBasis(t), AIConfidence: conf,
 			Origin: pageLabel(t.Page, t.Clause), LeadSource: c.Title, Category: spec.Category, CurrentUntil: c.EndDate,
 			CapturedAt: c.CreatedAt, ConfirmedAt: confirmedAt, ConfirmedBy: by, AccountID: &acc,

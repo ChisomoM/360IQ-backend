@@ -7,7 +7,7 @@ import (
 
 // MediaRequest, MediaGenerator and TextCompleter describe a model that is given
 // text or a file and answers with text. ContractIQ implements them on
-// internal/llm (contracts.NewClaudeAI); captures.FakeAI and the tests use them
+// internal/llm (contracts.NewLLM); captures.FakeAI and the tests use them
 // too. Real model calls go through internal/llm and transcription through
 // internal/stt.
 

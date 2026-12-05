@@ -75,6 +75,35 @@ type Service struct {
 	// SetTranscript return the capture as PROCESSING. When nil the AI step runs
 	// before they return. Set it before serving requests.
 	Dispatch Dispatcher
+	// OnCompanyCaptured, when set, is called after a confirmation or a lead form
+	// with a company has been committed (not when a repeated request returns the
+	// stored result). It must return quickly; a panic in it is recovered so the
+	// capture still succeeds. ResearchIQ uses it to start research.
+	OnCompanyCaptured func(ctx context.Context, db *gorm.DB, actor profiles.Actor, companyID uuid.UUID)
+	// Deals says who may see a won deal's signals; nil when deals are not set up,
+	// and then those signals are shown to nobody.
+	Deals Deals
+}
+
+// Deals is what CaptureIQ needs from the deals module (deals.Access in main).
+type Deals interface {
+	// Lookup returns what actor may know about the deal; found is false when the
+	// tenant has no such deal.
+	Lookup(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (d models.DealAccess, found bool)
+}
+
+// companyCaptured calls the OnCompanyCaptured hook without letting it fail the
+// request. The hook gets a session free of the caller's query conditions.
+func (s *Service) companyCaptured(db *gorm.DB, actor profiles.Actor, res *ConfirmResult) {
+	if s.OnCompanyCaptured == nil || res == nil || res.AlreadyConfirmed || res.CompanyID == nil {
+		return
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("captures: company captured hook panicked", "capture_id", res.CaptureID)
+		}
+	}()
+	s.OnCompanyCaptured(context.Background(), clean(db), actor, *res.CompanyID)
 }
 
 // AIAvailable reports whether a model is configured to read captures.

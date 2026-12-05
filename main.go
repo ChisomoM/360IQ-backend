@@ -20,15 +20,6 @@ import (
 	"backend/modules/admin"
 	"backend/modules/agents"
 	"backend/modules/agents/tools"
-	"backend/modules/docknow"
-	"backend/modules/contracts"
-	"backend/modules/deals"
-	dealsdemo "backend/modules/deals/demo"
-	"backend/modules/esign"
-	"backend/modules/profiles"
-	"backend/modules/proposals"
-	"backend/modules/research"
-	"backend/modules/admin"
 	"backend/modules/ai"
 	"backend/modules/analytics"
 	"backend/modules/audit"
@@ -43,6 +34,7 @@ import (
 	"backend/modules/departments"
 	"backend/modules/docknow"
 	"backend/modules/documents"
+	"backend/modules/esign"
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
 	"backend/modules/onboarding"
@@ -193,7 +185,7 @@ func main() {
 
 	// ContractIQ: the contract layer on documents. It reads files with the same AI
 	// client as CaptureIQ and from the same storage as the document flow.
-	contractAI := contracts.NewClaudeAI(llmClient)
+	contractAI := contracts.NewLLM(llmClient)
 	var contractFiles contracts.Files
 	if minioClient != nil {
 		contractFiles = contracts.UploadFiles{Upload: uploadService}

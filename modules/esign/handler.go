@@ -42,8 +42,17 @@ func (h *Handler) sender(c echo.Context) (*gorm.DB, Sender, error) {
 	user, _ := c.Get("user").(*models.User)
 	s, _ := c.Get("user_id").(string)
 	uid, err := uuid.Parse(s)
-	if err != nil || user == nil {
+	if err != nil {
 		return nil, Sender{}, errors.New("missing user context")
+	}
+	// Only the permission middleware puts the user in the context. The inbox,
+	// notification and in-app signing routes need no permission, so load it here.
+	if user == nil {
+		var u models.User
+		if err := clean(db).Where("tenant_id = ? AND id = ?", tenantID, uid).First(&u).Error; err != nil {
+			return nil, Sender{}, errors.New("missing user context")
+		}
+		user = &u
 	}
 	return db, Sender{UserID: uid, TenantID: tenantID, User: user, IP: c.RealIP(), Device: c.Request().UserAgent()}, nil
 }

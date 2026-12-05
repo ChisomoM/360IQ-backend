@@ -58,7 +58,7 @@ func UserMessage(err error) string {
 }
 
 // AI is what ContractIQ needs from the model provider. Production wires
-// NewClaudeAI on the shared Claude client: no second AI integration.
+// NewLLM on the shared Claude client: no second AI integration.
 type AI interface {
 	clients.TextCompleter
 	clients.MediaGenerator

@@ -1,56 +1,27 @@
+# File storage (MinIO) for local development:  docker compose up -d
+#
+#   API      http://localhost:9000
+#   Console  http://localhost:9001
+#
+# The login is MINIO_ACCESS_KEY and MINIO_SECRET_KEY from .env in this folder.
+# Postgres, the backend and the frontend run directly on your computer.
+name: 360iq
+
 services:
-  postgres:
-    image: postgres:15-alpine
-    environment:
-      POSTGRES_USER: 360iq_user
-      POSTGRES_PASSWORD: Password@06
-      POSTGRES_DB: 360iq
-    ports:
-      - "5443:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U 360iq_user -d 360iq"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-  360iq-backend:
-    build: .
-    ports:
-      - "8033:8033"
-    environment:
-      DB_HOST: postgres
-      DB_PORT: 5443
-      DB_NAME: 360iq
-      DB_USERNAME: 360iq_user
-      DB_PASSWORD: Password@06
-      APP_PORT: 8033
-      ENV: development
-      MINIO_META_BUCKET: ${MINIO_META_BUCKET:-360iq-meta}
-      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL}
-      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD}
-      SEED_ADMIN_EMAIL: ${SEED_ADMIN_EMAIL}
-      SEED_ADMIN_PASSWORD: ${SEED_ADMIN_PASSWORD}
-      FRONTEND_URL: ${FRONTEND_URL}
-      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-
   minio:
-    image: minio/minio
-    ports:
-      - "9002:9000"
-      - "9008:9001"
-    environment:
-      MINIO_ROOT_USER: minioadmin
-      MINIO_ROOT_PASSWORD: minioadmin
+    # MinIO's own images can no longer be pulled; this is Chainguard's build.
+    image: cgr.dev/chainguard/minio:latest
+    user: "0" # so it can write to the data volume
     command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
     volumes:
       - minio_data:/data
+    restart: unless-stopped
 
 volumes:
-  postgres_data:
   minio_data:
