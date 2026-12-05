@@ -1,12 +1,13 @@
+// Package hr is the HR module: staff profiles, leave requests, staff
+// applications, HR analytics and user search. Every query names the caller's
+// tenant and every create sets it from the request, never from the body.
 package hr
 
 import (
-	"backend/handlers"
-
 	"github.com/labstack/echo/v4"
 )
 
-// Handler defines the hr module interface
+// Handler serves /hr. Route middleware checks the hr.* permissions.
 type Handler interface {
 	ListStaffProfiles(c echo.Context) error
 	CreateStaffProfile(c echo.Context) error
@@ -28,7 +29,5 @@ type Handler interface {
 	RejectApplication(c echo.Context) error
 }
 
-// NewHandler creates a new hr handler wrapping the legacy handler
-func NewHandler(legacy *handlers.HRHandler) Handler {
-	return &handler{legacy: legacy}
-}
+// NewHandler returns the HR HTTP handler.
+func NewHandler() Handler { return &handler{} }

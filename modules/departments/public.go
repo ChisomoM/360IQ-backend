@@ -1,12 +1,14 @@
+// Package departments is the departments module: departments, their members,
+// heads and department-scoped permissions, statistics, documents and user
+// search. Every query names the caller's tenant and every create sets it from
+// the request, never from the body.
 package departments
 
 import (
-	"backend/handlers"
-
 	"github.com/labstack/echo/v4"
 )
 
-// Handler defines the departments module interface
+// Handler serves /departments. Route middleware checks the departments.* permissions.
 type Handler interface {
 	CreateDepartment(c echo.Context) error
 	ListDepartments(c echo.Context) error
@@ -23,7 +25,5 @@ type Handler interface {
 	SearchUsers(c echo.Context) error
 }
 
-// NewHandler creates a new departments handler wrapping the legacy handler
-func NewHandler(legacy *handlers.DepartmentHandler) Handler {
-	return &handler{legacy: legacy}
-}
+// NewHandler returns the departments HTTP handler.
+func NewHandler() Handler { return &handler{} }

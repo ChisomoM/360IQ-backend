@@ -46,7 +46,11 @@ var Terms = []TermSpec{
 	{Key: "service_levels", Label: "Service levels", Kind: KindText, Multi: true, Category: CatStrategic, Hint: "service levels or performance standards that are promised"},
 	{Key: "exclusivity", Label: "Exclusivity", Kind: KindText, Category: CatStrategic, Hint: "any exclusivity or non-compete commitment"},
 	{Key: "governing_law", Label: "Governing law", Kind: KindText, Category: CatRisk, Hint: "the law that governs the contract and where disputes go"},
+	{Key: TermSignedDate, Label: "Signed", Kind: KindDate, Category: CatLongevity, Hint: "the date the contract was signed by all parties, only if a signing date is written on it"},
 }
+
+// TermSignedDate is the date everyone signed. 360IQ e-signature confirms it on completion (see signing.go).
+const TermSignedDate = "signed_date"
 
 var termByKey = func() map[string]TermSpec {
 	m := map[string]TermSpec{}

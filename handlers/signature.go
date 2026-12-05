@@ -4,7 +4,6 @@ import (
 	"backend/pkg/response"
 	"backend/services"
 	"net/http"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/labstack/echo/v4"
@@ -19,71 +18,13 @@ func NewSignatureHandler(signatureService *services.SignatureService) *Signature
 	return &SignatureHandler{signatureService: signatureService}
 }
 
-// RequestSignature creates a signature request for a document.
+// RequestSignature no longer creates requests: every new request is an
+// envelope (POST /api/v1/esign/envelopes), which also takes internal users as
+// recipients. Existing requests stay readable and can still be signed or
+// declined. See docs/EXTERNAL_SIGNING.md.
 // POST /api/v1/signatures/request
 func (h *SignatureHandler) RequestSignature(c echo.Context) error {
-	tenantDB, ok := c.Get("db").(*gorm.DB)
-	if !ok || tenantDB == nil {
-		return c.JSON(http.StatusInternalServerError, response.Error("Database connection error"))
-	}
-
-	requesterIDStr, _ := c.Get("user_id").(string)
-	requesterID, err := uuid.Parse(requesterIDStr)
-	if err != nil {
-		return c.JSON(http.StatusUnauthorized, response.Error("Unauthorized"))
-	}
-
-	var body struct {
-		DocumentID    string  `json:"document_id"`
-		SignerID      string  `json:"signer_id"`
-		Message       string  `json:"message"`
-		ExpiryDays    int     `json:"expiry_days"` // 0 = no expiry
-		SignOrder     int     `json:"sign_order"`
-		SignaturePage int     `json:"signature_page"`
-		SignatureX    float64 `json:"signature_x"`
-		SignatureY    float64 `json:"signature_y"`
-		SignatureW    float64 `json:"signature_w"`
-		SignatureH    float64 `json:"signature_h"`
-	}
-	if err := c.Bind(&body); err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid request body"))
-	}
-
-	documentID, err := uuid.Parse(body.DocumentID)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid document_id"))
-	}
-	signerID, err := uuid.Parse(body.SignerID)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error("Invalid signer_id"))
-	}
-
-	var expiresAt *time.Time
-	if body.ExpiryDays > 0 {
-		t := time.Now().AddDate(0, 0, body.ExpiryDays)
-		expiresAt = &t
-	}
-
-	tenantIDStr, _ := c.Get("tenantID").(string)
-
-	reqParams := services.RequestParams{
-		TenantID:      tenantIDStr,
-		Message:       body.Message,
-		ExpiresAt:     expiresAt,
-		SignOrder:     body.SignOrder,
-		SignaturePage: body.SignaturePage,
-		SignatureX:    body.SignatureX,
-		SignatureY:    body.SignatureY,
-		SignatureW:    body.SignatureW,
-		SignatureH:    body.SignatureH,
-	}
-
-	req, err := h.signatureService.RequestSignature(tenantDB, documentID, requesterID, signerID, reqParams)
-	if err != nil {
-		return c.JSON(http.StatusBadRequest, response.Error(err.Error()))
-	}
-
-	return c.JSON(http.StatusCreated, response.SuccessWithMessage("Signature request sent", req))
+	return c.JSON(http.StatusGone, response.Error("Signature requests are now sent with Send for signature (POST /api/v1/esign/envelopes)."))
 }
 
 // Sign records the authenticated user signing the document.

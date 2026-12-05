@@ -97,6 +97,15 @@ type Config struct {
 
 	// CORSAllowedOrigins is the list of origins allowed to call the API.
 	CORSAllowedOrigins []string
+
+	// External signing (modules/esign). The seal key signs the hash of every
+	// sealed PDF; sending is refused without it. Old keys ("id:key,id:key")
+	// keep verifying seals made before a rotation.
+	ESignSealKey       string
+	ESignSealKeyID     string
+	ESignSealOldKeys   string
+	ESignRetentionDays string // completed envelopes, signer personal data; default 2555
+	ESignRetentionOpen string // declined, expired, cancelled; default 365
 }
 
 // Load reads configuration from environment variables
@@ -234,6 +243,12 @@ func Load() (*Config, error) {
 
 		FrontendURL:        frontendURL,
 		CORSAllowedOrigins: corsOrigins,
+
+		ESignSealKey:       os.Getenv("ESIGN_SEAL_KEY"),
+		ESignSealKeyID:     os.Getenv("ESIGN_SEAL_KEY_ID"),
+		ESignSealOldKeys:   os.Getenv("ESIGN_SEAL_OLD_KEYS"),
+		ESignRetentionDays: os.Getenv("ESIGN_RETENTION_DAYS"),
+		ESignRetentionOpen: os.Getenv("ESIGN_RETENTION_OPEN_DAYS"),
 	}
 
 	return config, nil

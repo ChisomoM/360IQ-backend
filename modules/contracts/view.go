@@ -109,6 +109,8 @@ type ContractView struct {
 	Signers         []Ref      `json:"signers,omitempty"`
 	FileHash        string     `json:"file_hash,omitempty"`
 	DocumentVersion int        `json:"document_version,omitempty"`
+	// SignedDate is the confirmed signing date (from 360IQ e-signature or typed); nil while unsigned.
+	SignedDate *string `json:"signed_date"`
 }
 
 func dateStr(t *time.Time) *string {
@@ -158,6 +160,9 @@ func (s *Service) view(c models.Contract, doc *models.Document, company string, 
 	if doc != nil {
 		v.DocumentTitle, v.FileName = doc.Title, doc.FileName
 		v.NewerVersion = c.Stage == StageDone && doc.Version > c.DocumentVersion
+	}
+	if val, confirmed, ok := pick(terms, TermSignedDate); ok && confirmed {
+		v.SignedDate = &val
 	}
 	return v
 }
