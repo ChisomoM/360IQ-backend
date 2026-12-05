@@ -14,6 +14,7 @@ type Contract struct {
 	DocumentID uuid.UUID `json:"document_id" gorm:"type:uuid;not null;index"`
 	AccountID  uuid.UUID `json:"account_id" gorm:"type:uuid;not null;index"` // the company the contract is with
 	DealID     string    `json:"deal_id"`                                   // a deal reference, by id only
+	DealRef    *uuid.UUID `json:"deal_ref" gorm:"type:uuid;index"`          // the linked deal (deals.id)
 	Title      string    `json:"title"`
 	CreatedBy  uuid.UUID `json:"created_by" gorm:"type:uuid;not null;index"`
 

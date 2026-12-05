@@ -85,6 +85,16 @@ type Service struct {
 	Timeout     time.Duration
 	// Background runs reading work after the request returns; tests run it inline.
 	Background func(func())
+	// Deals links contracts to deals; nil when deals are not set up, and then
+	// contracts cannot be linked to a deal.
+	Deals Deals
+}
+
+// Deals is what ContractIQ needs from the deals module (deals.Access in main).
+type Deals interface {
+	// Lookup returns what actor may know about the deal; found is false when the
+	// tenant has no such deal.
+	Lookup(db *gorm.DB, actor profiles.Actor, id uuid.UUID) (d models.DealAccess, found bool)
 }
 
 // NewService returns a service with production defaults.
@@ -166,6 +176,7 @@ type CreateInput struct {
 	AccountID  uuid.UUID
 	SignerIDs  []uuid.UUID
 	DealID     string
+	DealRef    *uuid.UUID // the linked deal, chosen with the deal picker
 	Title      string
 }
 
@@ -242,10 +253,17 @@ func (s *Service) Create(db *gorm.DB, actor profiles.Actor, in CreateInput) (*mo
 		if err != nil {
 			return err
 		}
+		if in.DealRef != nil {
+			ref, err := s.checkDeal(tx, actor, *in.DealRef, acc.ID)
+			if err != nil {
+				return err
+			}
+			dealID = ref
+		}
 		now := s.Now()
 		c = models.Contract{
 			TenantBaseModel: models.TenantBaseModel{TenantID: actor.TenantID},
-			DocumentID:      doc.ID, AccountID: acc.ID, DealID: dealID, Title: title, CreatedBy: actor.UserID,
+			DocumentID:      doc.ID, AccountID: acc.ID, DealID: dealID, DealRef: in.DealRef, Title: title, CreatedBy: actor.UserID,
 			Stage: StageQueued, StageStartedAt: &now, DocumentVersion: doc.Version,
 		}
 		if s.AI == nil || s.Files == nil {
@@ -282,6 +300,9 @@ type UpdateInput struct {
 	Title     *string
 	DealID    *string
 	SignerIDs *[]uuid.UUID
+	// DealRefSet with DealRef links the contract to a deal; with nil it unlinks it
+	DealRefSet bool
+	DealRef    *uuid.UUID
 }
 
 // It returns the names of the fields that changed, for the audit row.
@@ -309,6 +330,20 @@ func (s *Service) Update(db *gorm.DB, actor profiles.Actor, id uuid.UUID, in Upd
 				return err
 			}
 			upd["deal_id"], changed = d, append(changed, "deal_id")
+		}
+		if in.DealRefSet {
+			upd["deal_ref"], changed = in.DealRef, append(changed, "deal_ref")
+			if in.DealRef != nil {
+				ref, err := s.checkDeal(tx, actor, *in.DealRef, c.AccountID)
+				if err != nil {
+					return err
+				}
+				upd["deal_id"] = ref // the typed id follows the picked deal
+			} else if c.DealID != "" {
+				// a typed id left in place would match the deal again and be
+				// relinked on the next start, so unlinking clears it too
+				upd["deal_id"], changed = "", append(changed, "deal_id")
+			}
 		}
 		if len(upd) > 0 {
 			if err := clean(tx).Model(&models.Contract{}).Where("tenant_id = ? AND id = ?", c.TenantID, c.ID).Updates(upd).Error; err != nil {
@@ -779,4 +814,20 @@ func (s *Service) recompute(tx *gorm.DB, tenantID string, id uuid.UUID) error {
 		"start_date": k.Start, "end_date": k.End, "notice_deadline": k.NoticeDeadline,
 		"next_key_date": k.Next, "next_key_kind": k.NextKind, "dates_confirmed": k.Confirmed, "renewal_type": k.Renewal,
 	}).Error
+}
+
+// checkDeal checks that the actor may see the deal and that it is with the
+// contract's company, and returns the deal's reference.
+func (s *Service) checkDeal(tx *gorm.DB, actor profiles.Actor, dealID, accountID uuid.UUID) (string, error) {
+	if s.Deals == nil {
+		return "", invalid("deals are not set up")
+	}
+	d, found := s.Deals.Lookup(tx, actor, dealID)
+	if !found || !d.Visible {
+		return "", invalid("the deal was not found")
+	}
+	if d.AccountID != accountID {
+		return "", invalid("the deal is with another company")
+	}
+	return d.Reference, nil
 }

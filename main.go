@@ -17,28 +17,30 @@ import (
 	"backend/internal/llm"
 	"backend/internal/stt"
 	"backend/modules/accounts"
-	"backend/modules/agents"
-	"backend/modules/captures"
-	"backend/modules/agents/tools"
-	"backend/modules/docknow"
-	"backend/modules/contracts"
-	"backend/modules/profiles"
-	"backend/modules/proposals"
-	"backend/modules/research"
 	"backend/modules/admin"
+	"backend/modules/agents"
+	"backend/modules/agents/tools"
 	"backend/modules/ai"
 	"backend/modules/analytics"
 	"backend/modules/audit"
 	"backend/modules/auth"
 	"backend/modules/calendar"
+	"backend/modules/captures"
 	"backend/modules/chat"
+	"backend/modules/contracts"
 	"backend/modules/dashboard"
+	"backend/modules/deals"
+	dealsdemo "backend/modules/deals/demo"
 	"backend/modules/departments"
+	"backend/modules/docknow"
 	"backend/modules/documents"
 	"backend/modules/hr"
 	"backend/modules/maker_checker"
 	"backend/modules/onboarding"
+	"backend/modules/profiles"
+	"backend/modules/proposals"
 	"backend/modules/rbac"
+	"backend/modules/research"
 	"backend/modules/signatures"
 	"backend/modules/tenants"
 	"backend/modules/users"
@@ -191,6 +193,13 @@ func main() {
 	}
 	contractService := contracts.NewService(contractAI, contractFiles, emailService, cfg.FrontendURL)
 	contractsHandler := contracts.NewHandler(contractService)
+
+	// Deals: the deal record, stages and gates, committee, history and won-deal signals.
+	// ContractIQ and CaptureIQ see deals only through deals.Access.
+	deals.Register()
+	contractService.Deals = deals.Access{}
+	captureService.Deals = deals.Access{}
+	dealsHandler := deals.NewHandler()
 
 	// Phase 3: Users, RBAC, Auth modules
 	// These replace the legacy concrete handler types for auth routes and expose
@@ -350,6 +359,9 @@ func main() {
 	if err := research.Migrate(migrationDB); err != nil {
 		sugar.Fatalf("Failed to run ResearchIQ migrations: %v", err)
 	}
+	if err := deals.Migrate(migrationDB); err != nil {
+		sugar.Fatalf("Failed to run deal migrations: %v", err)
+	}
 
 	if err := db.GrantAppRole(migrationDB, cfg.DBAppUsername); err != nil {
 		sugar.Fatalf("Failed to grant privileges to the app role: %v", err)
@@ -364,6 +376,10 @@ func main() {
 		if cfg.DefaultTenantID != "" {
 			if err := profiles.SeedDemo(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
 				sugar.Warnf("Failed to seed ProfileIQ demo data: %v", err)
+			}
+			// Demo deals on the demo companies (see modules/deals/demo)
+			if err := dealsdemo.Seed(migrationDB, cfg.DefaultTenantID, sugar); err != nil {
+				sugar.Warnf("Failed to seed demo deals: %v", err)
 			}
 		}
 	}
@@ -408,6 +424,7 @@ func main() {
 		proposalsHandler,
 		researchHandler,
 		contractsHandler,
+		dealsHandler,
 	)
 
 	// Background work runs on River: agent runs, the reaper and periodic sweeps.
@@ -426,13 +443,13 @@ func main() {
 		if n := captureService.PurgeOrphanBlobs(db.GetDB()); n > 0 {
 			sugar.Infof("CaptureIQ orphan files removed: %d", n)
 		}
-			// ContractIQ: restart readings that stopped, refresh key dates and send due reminders
-			if n := contractService.RequeueStale(db.GetDB()); n > 0 {
-				sugar.Infof("ContractIQ readings restarted: %d", n)
-			}
-			if n := contractService.Sweep(db.GetDB()); n > 0 {
-				sugar.Infof("ContractIQ reminders created: %d", n)
-			}
+		// ContractIQ: restart readings that stopped, refresh key dates and send due reminders
+		if n := contractService.RequeueStale(db.GetDB()); n > 0 {
+			sugar.Infof("ContractIQ readings restarted: %d", n)
+		}
+		if n := contractService.Sweep(db.GetDB()); n > 0 {
+			sugar.Infof("ContractIQ reminders created: %d", n)
+		}
 		return nil
 	}); err != nil {
 		sugar.Fatalf("Failed to register the media sweep: %v", err)

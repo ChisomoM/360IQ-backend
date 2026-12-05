@@ -348,6 +348,9 @@ func MigrateDB(db *gorm.DB, logger *zap.SugaredLogger) error {
 	if err := EnsureContractPermissionsAllTenants(db); err != nil {
 		logger.Warnf("Failed to ensure ContractIQ permissions: %v", err)
 	}
+	if err := EnsureDealPermissionsAllTenants(db); err != nil {
+		logger.Warnf("Failed to ensure deal permissions: %v", err)
+	}
 
 	logger.Info("Adding foreign key constraints and indexes...")
 

@@ -52,22 +52,24 @@ const (
 	SignalOriginResearch = "RESEARCH"
 	SignalOriginDocument = "DOCUMENT"
 	SignalOriginContract = "CONTRACT"
+	SignalOriginDeal     = "DEAL"
 )
 
 // LeadSignal is one confirmed fact from a capture or a contract, research finding or document, kept with
 // everything ValueIQ needs later: what, how sure, where from, how far to trust
-// it, when, and about whom. Exactly one of CaptureID and ContractID is set.
+// it, when, and about whom. OriginKind and OriginID say where it came from;
+// CaptureID or ContractID is also set when the origin is a capture or a contract.
 type LeadSignal struct {
 	TenantBaseModel
-	CaptureID    *uuid.UUID `json:"capture_id" gorm:"type:uuid;index"`
-	OriginKind   string     `json:"origin_kind" gorm:"not null;index"` // one of the SignalOrigin constants
-	OriginID     uuid.UUID  `json:"origin_id" gorm:"type:uuid;not null"`
-	ContractID   *uuid.UUID `json:"contract_id" gorm:"type:uuid;index"`
+	CaptureID  *uuid.UUID `json:"capture_id" gorm:"type:uuid;index"`
+	OriginKind string     `json:"origin_kind" gorm:"not null;index"` // one of the SignalOrigin constants
+	OriginID   uuid.UUID  `json:"origin_id" gorm:"type:uuid;not null"`
+	ContractID *uuid.UUID `json:"contract_id" gorm:"type:uuid;index"`
 
 	ItemID       string     `json:"item_id" gorm:"not null"`           // field id within the origin; unique per origin
 	SignalType   string     `json:"signal_type" gorm:"not null;index"` // PERSON_DETAIL | COMPANY_DETAIL | NEED | BUDGET | TIMELINE | CONNECTION | NEXT_STEP | NOTE | CONTRACT_TERM
-	Field        string     `json:"field" gorm:"not null"`                                               // capture key, e.g. person_email
-	ProfileField string     `json:"profile_field"`                                                       // profile field it was applied to, if any
+	Field        string     `json:"field" gorm:"not null"`             // capture key, e.g. person_email
+	ProfileField string     `json:"profile_field"`                     // profile field it was applied to, if any
 	Value        string     `json:"value" gorm:"type:text"`
 	SourceType   string     `json:"source_type" gorm:"not null"` // FORM | CARD | VOICE | NOTE | CONTRACT
 	Category     string     `json:"category"`                    // contract signals: FINANCIAL | LONGEVITY | STRATEGIC | RISK

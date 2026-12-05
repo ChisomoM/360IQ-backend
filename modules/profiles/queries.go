@@ -577,6 +577,33 @@ func Timeline(db *gorm.DB, actor Actor, entityType string, id uuid.UUID, page, p
 		return nil, invalid("unknown entity type")
 	}
 	q := clean(db).Model(&models.ProfileInteraction{}).Where(fmt.Sprintf("tenant_id = ? AND %s = ?", col), actor.TenantID, id)
+	if DealEntriesVisible != nil {
+		// entries of a deal are shown only to people who may see that deal
+		if sub := DealEntriesVisible(db, actor); sub != nil {
+			q = q.Where("(deal_id IS NULL OR deal_id IN (?))", sub)
+		}
+	}
+	var total int64
+	if err := q.Count(&total).Error; err != nil {
+		return nil, err
+	}
+	var rows []models.ProfileInteraction
+	if err := q.Order("occurred_at DESC, created_at DESC").Limit(size).Offset(offset).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return &Page{Items: timelineDTOs(db, actor, rows), Total: total, Page: page, PageSize: size}, nil
+}
+
+// DealEntriesVisible, when set (by modules/deals), returns a subquery of the ids of
+// the deals the actor may see, or nil when they see every deal. Timeline entries
+// that belong to other deals are left out of person and company timelines.
+var DealEntriesVisible func(db *gorm.DB, actor Actor) *gorm.DB
+
+// DealTimeline returns the entries of one deal, newest first. The caller checks
+// that the actor may see the deal.
+func DealTimeline(db *gorm.DB, actor Actor, dealID uuid.UUID, page, pageSize int) (*Page, error) {
+	page, size, offset := pageArgs(page, pageSize)
+	q := clean(db).Model(&models.ProfileInteraction{}).Where("tenant_id = ? AND deal_id = ?", actor.TenantID, dealID)
 	var total int64
 	if err := q.Count(&total).Error; err != nil {
 		return nil, err
